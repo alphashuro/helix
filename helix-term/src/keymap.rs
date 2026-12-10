@@ -19,6 +19,9 @@ use std::{
     sync::Arc,
 };
 
+pub use default::{default, file_manager_default};
+use macros::key;
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct KeyTrieNode {
     /// A label for keys coming under this node, like "Goto mode"
