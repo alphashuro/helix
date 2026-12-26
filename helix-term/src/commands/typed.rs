@@ -383,16 +383,22 @@ fn write_impl(
     options: WriteOptions,
 ) -> anyhow::Result<()> {
     let config = cx.editor.config();
-    let (view, doc) = current!(cx.editor);
-    let doc_id = doc.id();
-    let view_id = view.id;
 
-    if cx.editor.is_directory_buffer(doc_id) {
-        if let Err(err) = crate::file_manager::apply_directory_buffer(cx.editor, doc_id) {
-            cx.editor.set_error(format!("{err}"));
+    {
+        let (_, doc) = current!(cx.editor);
+        let doc_id = doc.id();
+
+        if cx.editor.is_directory_buffer(doc_id) {
+            if let Err(err) = crate::file_manager::apply_directory_buffer(cx.editor, doc_id) {
+                cx.editor.set_error(format!("{err}"));
+            }
+            return Ok(());
         }
-        return Ok(());
     }
+
+    let (view, doc) = current!(cx.editor);
+    let (doc_id, view_id) = (doc.id(), view.id);
+
     if doc.trim_trailing_whitespace() {
         trim_trailing_whitespace(doc, view_id);
     }
