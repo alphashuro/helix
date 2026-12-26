@@ -151,7 +151,11 @@ where
     if path.is_absolute() {
         let cwdir = normalize(current_working_dir());
         if let Ok(stripped) = normalize(&path).strip_prefix(cwdir) {
-            return Cow::Owned(PathBuf::from(stripped));
+            return if stripped.as_os_str().is_empty() {
+                Cow::Borrowed(Path::new("."))
+            } else {
+                Cow::Owned(PathBuf::from(stripped))
+            };
         }
 
         return fold_home_dir(path);
@@ -315,6 +319,12 @@ mod tests {
     use ropey::RopeSlice;
 
     use crate::path::{self, compile_path_regex};
+
+    #[test]
+    fn relative_path_of_cwd() {
+        let cwd = crate::env::current_working_dir();
+        assert_eq!(path::get_relative_path(&cwd), Path::new("."));
+    }
 
     #[test]
     fn expand_tilde() {

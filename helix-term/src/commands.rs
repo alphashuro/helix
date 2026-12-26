@@ -3304,8 +3304,14 @@ impl PathStyleConfig {
         }
         let filename = path.as_ref().map_or(SCRATCH_BUFFER_NAME.into(), |path| {
             path.file_name()
-                .expect("all document names are normalized (can't end in `..`)")
-                .to_string_lossy()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_else(|| {
+                    if path.as_os_str().is_empty() {
+                        Cow::Borrowed(".")
+                    } else {
+                        path.to_string_lossy()
+                    }
+                })
         });
         spans.push(Span::raw(filename));
         if let Some(line) = line {
