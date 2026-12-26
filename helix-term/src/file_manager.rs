@@ -406,9 +406,6 @@ fn sort_entries(entries: &mut [DirectoryEntry], sort: DirectorySort) {
 
 fn render_directory_buffer(state: &DirectoryBufferState) -> String {
     let mut lines = Vec::new();
-    if state.root.parent().is_some() {
-        lines.push(parent_line());
-    }
     for entry in &state.entries {
         lines.push(display_name(&entry.relative_path, entry.is_dir));
     }
