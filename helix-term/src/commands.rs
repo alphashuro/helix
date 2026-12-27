@@ -367,6 +367,8 @@ impl MappableCommand {
         page_cursor_down, "Move page and cursor down",
         page_cursor_half_up, "Move page and cursor half up",
         page_cursor_half_down, "Move page and cursor half down",
+        cursor_half_up, "Move cursor half up",
+        cursor_half_down, "Move cursor half down",
         select_all, "Select whole document",
         select_regex, "Select all regex matches inside selections",
         split_selection, "Split selections on regex matches",
@@ -2095,6 +2097,54 @@ fn page_cursor_half_down(cx: &mut Context) {
     let view = view!(cx.editor);
     let offset = view.inner_height() / 2;
     scroll(cx, offset, Direction::Forward, true);
+}
+
+fn cursor_half_up(cx: &mut Context) {
+    let view = view!(cx.editor);
+    let offset = view.inner_height() / 2;
+
+    let (view, doc) = current!(cx.editor);
+    let text = doc.text().slice(..);
+    let text_fmt = doc.text_format(view.inner_area(doc).width, None);
+    let mut annotations = view.text_annotations(doc, None);
+
+    let selection = doc.selection(view.id).clone().transform(|range| {
+        move_vertically_visual(
+            text,
+            range,
+            Direction::Backward,
+            offset,
+            Movement::Move,
+            &text_fmt,
+            &mut annotations,
+        )
+    });
+    drop(annotations);
+    doc.set_selection(view.id, selection);
+}
+
+fn cursor_half_down(cx: &mut Context) {
+    let view = view!(cx.editor);
+    let offset = view.inner_height() / 2;
+
+    let (view, doc) = current!(cx.editor);
+    let text = doc.text().slice(..);
+    let text_fmt = doc.text_format(view.inner_area(doc).width, None);
+    let mut annotations = view.text_annotations(doc, None);
+
+    let selection = doc.selection(view.id).clone().transform(|range| {
+        move_vertically_visual(
+            text,
+            range,
+            Direction::Forward,
+            offset,
+            Movement::Move,
+            &text_fmt,
+            &mut annotations,
+        )
+    });
+    drop(annotations);
+    doc.set_selection(view.id, selection);
 }
 
 #[allow(deprecated)]
@@ -7439,5 +7489,32 @@ fn lsp_or_syntax_workspace_symbol_picker(cx: &mut Context) {
         lsp::workspace_symbol_picker(cx);
     } else {
         syntax_workspace_symbol_picker(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helix_view::Theme;
+
+    #[test]
+    fn path_style_stylize_without_filename() {
+        let config = PathStyleConfig::new(&Theme::default());
+        for (path, expected) in [
+            (Path::new(""), "."),
+            (Path::new("."), "."),
+            (Path::new(".."), ".."),
+            (Path::new("/"), "/"),
+        ] {
+            let cell = config.stylize(Some(path), None);
+            let rendered: String = cell
+                .content
+                .lines
+                .iter()
+                .flat_map(|spans| spans.0.iter())
+                .map(|span| span.content.as_ref())
+                .collect();
+            assert_eq!(rendered, expected, "path: {}", path.display());
+        }
     }
 }
