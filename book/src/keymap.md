@@ -240,6 +240,8 @@ Jumps to various locations.
 | `j`   | Move down textual (instead of visual) line       | `move_line_down`           |
 | `k`   | Move up textual (instead of visual) line         | `move_line_up`             |
 | `w`   | Show labels at each word and select the word that belongs to the entered labels | `goto_word` |
+| `Tab` | Go to next tab                                   | `:tab-next`                |
+| `Shift-Tab` | Go to previous tab                         | `:tab-prev`                |
 
 #### Match mode
 
@@ -299,6 +301,7 @@ This layer is a kludge of mappings, mostly pickers.
 | `.`     | Open file explorer at current buffer's directory                        | `file_explorer_in_current_buffer_directory`|
 | `b`     | Open buffer picker                                                      | `buffer_picker`                            |
 | `j`     | Open jumplist picker                                                    | `jumplist_picker`                          |
+| `t`, `Tab` | Open tab picker                                                      | `tab_picker`                               |
 | `g`     | Open changed file picker                                                | `changed_file_picker`                      |
 | `G`     | Debug (experimental)                                                    | N/A                                        |
 | `k`     | Show documentation for item under cursor in a [popup](#popup) (**LSP**) | `hover`                                    |
@@ -367,8 +370,8 @@ These mappings are in the style of [vim-unimpaired](https://github.com/tpope/vim
 | `[D`     | Go to first diagnostic in document (**LSP**) | `goto_first_diag`       |
 | `]f`     | Go to next function (**TS**)                 | `goto_next_function`    |
 | `[f`     | Go to previous function (**TS**)             | `goto_prev_function`    |
-| `]t`     | Go to next type definition (**TS**)          | `goto_next_class`       |
-| `[t`     | Go to previous type definition (**TS**)      | `goto_prev_class`       |
+| `]t`     | Go to next tab                               | `:tab-next`             |
+| `[t`     | Go to previous tab                           | `:tab-prev`             |
 | `]a`     | Go to next argument/parameter (**TS**)       | `goto_next_parameter`   |
 | `[a`     | Go to previous argument/parameter (**TS**)   | `goto_prev_parameter`   |
 | `]c`     | Go to next comment (**TS**)                  | `goto_next_comment`     |
@@ -385,6 +388,8 @@ These mappings are in the style of [vim-unimpaired](https://github.com/tpope/vim
 | `[G`     | Go to first change                           | `goto_first_change`     |
 | `[x`     | Go to next (X)HTML element                   | `goto_next_xml_element` |
 | `]x`     | Go to previous (X)HTML element               | `goto_prev_xml_element` |
+| `]q`     | Go to next [quickfix](./quickfix.md) item    | `:quickfix-next`        |
+| `[q`     | Go to previous quickfix item                 | `:quickfix-previous`    |
 | `]Space` | Add newline below                            | `add_newline_below`     |
 | `[Space` | Add newline above                            | `add_newline_above`     |
 

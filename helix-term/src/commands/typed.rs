@@ -116,7 +116,7 @@ fn quit(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow
     }
 
     // last view and we have unsaved changes
-    if cx.editor.tree.views().count() == 1 {
+    if cx.editor.tab_pages.active_views().count() == 1 {
         buffers_remaining_impl(cx.editor)?
     }
 
@@ -276,8 +276,8 @@ fn force_buffer_close(
 fn buffer_gather_others_impl(editor: &mut Editor, skip_visible: bool) -> Vec<DocumentId> {
     if skip_visible {
         let visible_document_ids = editor
-            .tree
-            .views()
+            .tab_pages
+            .active_views()
             .map(|view| &view.0.doc)
             .collect::<HashSet<_>>();
         editor
@@ -1068,7 +1068,12 @@ fn quit_all_impl(cx: &mut compositor::Context, force: bool) -> anyhow::Result<()
     }
 
     // close all views
-    let views: Vec<_> = cx.editor.tree.views().map(|(view, _)| view.id).collect();
+    let views: Vec<_> = cx
+        .editor
+        .tab_pages
+        .active_views()
+        .map(|(view, _)| view.id)
+        .collect();
     for view_id in views {
         cx.editor.close(view_id);
     }
@@ -3931,7 +3936,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
             ..Signature::DEFAULT
         },
     },
-    TypableCommand {
+   TypableCommand {
         name: "config-open-workspace",
         aliases: &[],
         doc: "Open the workspace config.toml file.",
@@ -4127,7 +4132,39 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         fun: exclude_workspace,
         completer: CommandCompleter::none(),
         signature: Signature { positionals: (0, None), ..Signature::DEFAULT },
-    }
+    },
+    TypableCommand {
+        name: "tab-new",
+        aliases: &["tabnew"],
+        doc: "Create a new tab page showing the current buffer.",
+        fun: tab_new,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, None), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "tab-next",
+        aliases: &["tn", "tnext", "tabnext"],
+        doc: "Goto next tab.",
+        fun: tab_next,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, None), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "tab-prev",
+        aliases: &["tp", "tprev", "tabprev", "tabprevious"],
+        doc: "Goto prev tab.",
+        fun: tab_prev,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, None), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "tab-close",
+        aliases: &["tc", "tclose", "tabclose"],
+        doc: "Close the current tab.",
+        fun: tab_close,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, None), ..Signature::DEFAULT },
+    },
 ];
 
 pub static TYPABLE_COMMAND_MAP: LazyLock<HashMap<&'static str, &'static TypableCommand>> =
@@ -4623,5 +4660,61 @@ fn exclude_workspace(
     let workspace = current_workspace(cx);
     cx.editor.workspace_trust.exclude(&workspace);
     cx.editor.config_events.0.send(ConfigEvent::Refresh)?;
+    Ok(())
+}
+
+fn tab_new(
+    cx: &mut compositor::Context,
+    _args: Args<'_>,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    cx.editor.tab_new();
+
+    Ok(())
+}
+
+fn tab_next(
+    cx: &mut compositor::Context,
+    _args: Args<'_>,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    cx.editor.tab_next();
+
+    Ok(())
+}
+
+fn tab_prev(
+    cx: &mut compositor::Context,
+    _args: Args<'_>,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    cx.editor.tab_prev();
+
+    Ok(())
+}
+
+fn tab_close(
+    cx: &mut compositor::Context,
+    _args: Args<'_>,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    cx.editor.tab_close();
+
     Ok(())
 }

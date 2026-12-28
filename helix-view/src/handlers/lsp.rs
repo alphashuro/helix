@@ -130,8 +130,9 @@ impl Editor {
         let doc = doc_mut!(self, &doc_id);
 
         let transaction = generate_transaction_from_edits(doc.text(), text_edits, offset_encoding);
+        doc.apply(&transaction, view_id);
+
         let view = view_mut!(self, view_id);
-        doc.apply(&transaction, view.id);
         doc.append_changes_to_history(view);
         Ok(())
     }

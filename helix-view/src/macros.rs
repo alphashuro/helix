@@ -22,7 +22,8 @@ macro_rules! current {
 #[macro_export]
 macro_rules! current_ref {
     ($editor:expr) => {{
-        let view = $editor.tree.get($editor.tree.focus);
+        let (tree, nodes) = $editor.tab_pages.active_parts();
+        let view = tree.get(nodes, tree.focus);
         let doc = &$editor.documents[&view.doc];
         (view, doc)
     }};
@@ -45,10 +46,13 @@ macro_rules! doc_mut {
 #[macro_export]
 macro_rules! view_mut {
     ($editor:expr, $id:expr) => {{
-        $editor.tree.get_mut($id)
+        let (tree, nodes) = $editor.tab_pages.active_parts_mut();
+        tree.get_mut(nodes, $id)
     }};
     ($editor:expr) => {{
-        $editor.tree.get_mut($editor.tree.focus)
+        let (tree, nodes) = $editor.tab_pages.active_parts_mut();
+        let focus = tree.focus;
+        tree.get_mut(nodes, focus)
     }};
 }
 
@@ -57,10 +61,12 @@ macro_rules! view_mut {
 #[macro_export]
 macro_rules! view {
     ($editor:expr, $id:expr) => {{
-        $editor.tree.get($id)
+        let (tree, nodes) = $editor.tab_pages.active_parts();
+        tree.get(nodes, $id)
     }};
     ($editor:expr) => {{
-        $editor.tree.get($editor.tree.focus)
+        let (tree, nodes) = $editor.tab_pages.active_parts();
+        tree.get(nodes, tree.focus)
     }};
 }
 

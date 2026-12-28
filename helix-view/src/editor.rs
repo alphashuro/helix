@@ -11,6 +11,7 @@ use crate::{
     info::Info,
     input::KeyEvent,
     register::Registers,
+    tab_page::{TabPage, TabPages},
     theme::{self, Theme},
     tree::{self, Tree},
     Document, DocumentId, View, ViewId,
@@ -1287,7 +1288,7 @@ type Diagnostics = BTreeMap<Uri, Vec<(lsp::Diagnostic, DiagnosticProvider)>>;
 pub struct Editor {
     /// Current editing mode.
     pub mode: Mode,
-    pub tree: Tree,
+    pub tab_pages: TabPages,
     pub next_document_id: DocumentId,
     pub documents: BTreeMap<DocumentId, Document>,
     pub directory_buffers: HashMap<DocumentId, DirectoryBufferState>,
@@ -1442,7 +1443,7 @@ impl Editor {
 
         Self {
             mode: Mode::Normal,
-            tree: Tree::new(area),
+            tab_pages: TabPages::new(area),
             next_document_id: DocumentId::default(),
             documents: BTreeMap::new(),
             directory_buffers: HashMap::new(),
@@ -1928,7 +1929,7 @@ impl Editor {
             }
         }
 
-        for (view, _) in self.tree.views_mut() {
+        for (view, _) in self.tab_pages.active_views_mut() {
             let doc = doc_mut!(self, &view.doc);
             view.sync_changes(doc);
             view.gutters = config.gutters.clone();
@@ -1936,9 +1937,14 @@ impl Editor {
         }
     }
 
+    /// Limit the height of a view, see [`View::max_height`].
+    pub fn set_max_height(&mut self, view_id: ViewId, max_height: Option<u16>) {
+        self.tab_pages.set_max_height(view_id, max_height);
+    }
+
     fn replace_document_in_view(&mut self, current_view: ViewId, doc_id: DocumentId) {
         let scrolloff = self.config().scrolloff;
-        let view = self.tree.get_mut(current_view);
+        let view = self.tab_pages.get_active_mut(current_view);
 
         view.doc = doc_id;
         let doc = doc_mut!(self, &doc_id);
@@ -1965,7 +1971,8 @@ impl Editor {
         let focust_lost = match action {
             Action::Replace => {
                 let (view, doc) = current_ref!(self);
-                // If the current view is an empty scratch buffer and is not displayed in any other views, delete it.
+                // If the current view is an empty scratch buffer and is not displayed in any other views
+                // of any tab, delete it.
                 // Boolean value is determined before the call to `view_mut` because the operation requires a borrow
                 // of `self.tree`, which is mutably borrowed when `view_mut` is called.
                 let remove_empty_scratch = !doc.is_modified()
@@ -1975,9 +1982,9 @@ impl Editor {
                     && id != doc.id
                     // Ensure the buffer is not displayed in any other splits.
                     && !self
-                        .tree
-                        .traverse()
-                        .any(|(_, v)| v.doc == doc.id && v.id != view.id);
+                        .tab_pages
+                        .all_views()
+                        .any(|v| v.doc == doc.id && v.id != view.id);
 
                 let (view, doc) = current!(self);
                 let view_id = view.id;
@@ -1993,7 +2000,7 @@ impl Editor {
                     self.directory_buffers.remove(&id);
 
                     // Remove the scratch buffer from any jumplists
-                    for (view, _) in self.tree.views_mut() {
+                    for view in self.tab_pages.all_views_mut() {
                         view.remove_document(&id);
                     }
                 } else {
@@ -2027,21 +2034,24 @@ impl Editor {
                 return;
             }
             Action::HorizontalSplit | Action::VerticalSplit => {
-                let focus_lost = self.tree.try_get(self.tree.focus).map(|view| view.doc);
+                let (tree, nodes) = self.tab_pages.active_parts();
+                let focus = tree.focus;
+                let focus_lost = tree.try_get(nodes, focus).map(|view| view.doc);
                 // copy the current view, unless there is no view yet
-                let view = self
-                    .tree
-                    .try_get(self.tree.focus)
+                let view = tree
+                    .try_get(nodes, focus)
                     .filter(|v| id == v.doc) // Different Document
                     .cloned()
                     .unwrap_or_else(|| View::new(id, self.config().gutters.clone()));
-                let view_id = self.tree.split(
+                let (tree, nodes) = self.tab_pages.active_parts_mut();
+                let view_id = tree.split(
                     view,
                     match action {
                         Action::HorizontalSplit => Layout::Horizontal,
                         Action::VerticalSplit => Layout::Vertical,
                         _ => unreachable!(),
                     },
+                    nodes,
                 );
                 // initialize selection for view
                 let doc = doc_mut!(self, &id);
@@ -2202,7 +2212,7 @@ impl Editor {
         for doc in self.documents_mut() {
             doc.remove_view(id);
         }
-        self.tree.remove(id);
+        self.tab_pages.remove_view(id);
         self._refresh();
     }
 
@@ -2224,9 +2234,9 @@ impl Editor {
         }
 
         let actions: Vec<Action> = self
-            .tree
-            .views_mut()
-            .filter_map(|(view, _focus)| {
+            .tab_pages
+            .all_views_mut()
+            .filter_map(|view| {
                 view.remove_document(&doc_id);
 
                 if view.doc == doc_id {
@@ -2260,7 +2270,7 @@ impl Editor {
         // If the document we removed was visible in all views, we will have no more views. We don't
         // want to close the editor just for a simple buffer close, so we need to create a new view
         // containing either an existing document, or a brand new document.
-        if self.tree.views().next().is_none() {
+        if self.tab_pages.active_views().next().is_none() {
             let doc_id = self
                 .documents
                 .iter()
@@ -2273,7 +2283,7 @@ impl Editor {
                     ))
                 });
             let view = View::new(doc_id, self.config().gutters.clone());
-            let view_id = self.tree.insert(view);
+            let view_id = self.tab_pages.insert_active(view);
             let doc = doc_mut!(self, &doc_id);
             doc.ensure_view_init(view_id);
             doc.mark_as_focused();
@@ -2324,13 +2334,14 @@ impl Editor {
     }
 
     pub fn resize(&mut self, area: Rect) {
-        if self.tree.resize(area) {
+        let (tree, nodes) = self.tab_pages.active_parts_mut();
+        if tree.resize(area, nodes) {
             self._refresh();
         };
     }
 
     pub fn focus(&mut self, view_id: ViewId) {
-        if self.tree.focus == view_id {
+        if self.tab_pages.tree().focus == view_id {
             return;
         }
 
@@ -2340,15 +2351,19 @@ impl Editor {
         doc.append_changes_to_history(view);
         self.ensure_cursor_in_view(view_id);
         // Update jumplist selections with new document changes.
-        for (view, _focused) in self.tree.views_mut() {
+        for (view, _focused) in self.tab_pages.active_views_mut() {
             let doc = doc_mut!(self, &view.doc);
             view.sync_changes(doc);
         }
 
-        let prev_id = std::mem::replace(&mut self.tree.focus, view_id);
+        let prev_id = std::mem::replace(&mut self.tab_pages.tree_mut().focus, view_id);
         doc_mut!(self).mark_as_focused();
 
-        let focus_lost = self.tree.get(prev_id).doc;
+        let focus_lost = self
+            .tab_pages
+            .tree()
+            .get(self.tab_pages.nodes(), prev_id)
+            .doc;
         dispatch(DocumentFocusLost {
             editor: self,
             doc: focus_lost,
@@ -2356,35 +2371,43 @@ impl Editor {
     }
 
     pub fn focus_next(&mut self) {
-        self.focus(self.tree.next());
+        self.focus(self.tab_pages.tree().next(self.tab_pages.nodes()));
     }
 
     pub fn focus_prev(&mut self) {
-        self.focus(self.tree.prev());
+        self.focus(self.tab_pages.tree().prev(self.tab_pages.nodes()));
     }
 
     pub fn focus_direction(&mut self, direction: tree::Direction) {
-        let current_view = self.tree.focus;
-        if let Some(id) = self.tree.find_split_in_direction(current_view, direction) {
+        let current_view = self.tab_pages.tree().focus;
+        if let Some(id) = self.tab_pages.tree().find_split_in_direction(
+            self.tab_pages.nodes(),
+            current_view,
+            direction,
+        ) {
             self.focus(id)
         }
     }
 
     pub fn swap_split_in_direction(&mut self, direction: tree::Direction) {
-        self.tree.swap_split_in_direction(direction);
+        let (tree, nodes) = self.tab_pages.active_parts_mut();
+        tree.swap_split_in_direction(nodes, direction);
     }
 
     pub fn transpose_view(&mut self) {
-        self.tree.transpose();
+        let (tree, nodes) = self.tab_pages.active_parts_mut();
+        tree.transpose(nodes);
     }
 
     pub fn should_close(&self) -> bool {
-        self.tree.is_empty()
+        let (tree, nodes) = self.tab_pages.active_parts();
+        tree.is_empty(nodes)
     }
 
     pub fn ensure_cursor_in_view(&mut self, id: ViewId) {
         let config = self.config();
-        let view = self.tree.get(id);
+        let (tree, nodes) = self.tab_pages.active_parts();
+        let view = tree.get(nodes, id);
         let doc = doc_mut!(self, &view.doc);
         view.ensure_cursor_in_view(doc, config.scrolloff)
     }
@@ -2631,7 +2654,7 @@ impl Editor {
             current_view.id
         } else if let Some(view_id) = doc.selections().keys().next() {
             let view_id = *view_id;
-            let view = self.tree.get_mut(view_id);
+            let view = self.tab_pages.get_active_mut(view_id);
             view.sync_changes(doc);
             view_id
         } else {
@@ -2687,6 +2710,116 @@ impl Editor {
         let (view, doc) = current!(self);
         doc.set_selection(view_id, selection);
         view.ensure_cursor_in_view_center(doc, self.config.load().scrolloff);
+    }
+
+    fn leave_current_tab(&mut self) -> DocumentId {
+        // Reset mode to normal and ensure any pending changes are committed in the old document.
+        self.enter_normal_mode();
+
+        let old_doc = {
+            let (view, doc) = current!(self);
+            doc.append_changes_to_history(view);
+            view.doc
+        };
+
+        for (view, _focused) in self.tab_pages.active_views_mut() {
+            let doc = doc_mut!(self, &view.doc);
+            view.sync_changes(doc);
+        }
+
+        old_doc
+    }
+
+    fn enter_current_tab(&mut self, old_doc: DocumentId) {
+        let (tree, nodes) = self.tab_pages.active_parts_mut();
+        let area = tree.area();
+        let _ = tree.resize(area, nodes);
+        self._refresh();
+
+        let view_id = self.tab_pages.tree().focus;
+        self.ensure_cursor_in_view(view_id);
+
+        doc_mut!(self).mark_as_focused();
+
+        dispatch(DocumentFocusLost {
+            editor: self,
+            doc: old_doc,
+        });
+    }
+
+    /// Create a new tab with a single view, which is a copy of the current one.
+    pub fn tab_new(&mut self) {
+        let doc_id = self.leave_current_tab();
+
+        let area = self.tab_pages.tree().area();
+        let (view, doc) = current_ref!(self);
+        let selection = doc.selection(view.id).clone();
+        let offset = doc.view_offset(view.id);
+        let mut view = view.clone();
+        // The limit only makes sense next to other views.
+        view.max_height = None;
+        let view_id = {
+            let nodes = self.tab_pages.nodes_mut();
+            let mut tree = Tree::new(area, nodes);
+            let view_id = tree.insert(view, nodes);
+            self.tab_pages.add_and_activate(TabPage::new(tree));
+            view_id
+        };
+
+        let doc = doc_mut!(self, &doc_id);
+        doc.ensure_view_init(view_id);
+        doc.set_selection(view_id, selection);
+        doc.set_view_offset(view_id, offset);
+
+        self.enter_current_tab(doc_id);
+    }
+
+    pub fn tab_next(&mut self) {
+        if self.tab_pages.len() == 1 {
+            return;
+        }
+
+        let old_doc_id = self.leave_current_tab();
+        self.tab_pages.goto_next();
+        self.enter_current_tab(old_doc_id);
+    }
+
+    pub fn tab_prev(&mut self) {
+        if self.tab_pages.len() == 1 {
+            return;
+        }
+
+        let old_doc_id = self.leave_current_tab();
+        self.tab_pages.goto_prev();
+        self.enter_current_tab(old_doc_id);
+    }
+
+    pub fn tab_goto(&mut self, index: usize) {
+        if index >= self.tab_pages.len() || index == self.tab_pages.active_index() {
+            return;
+        }
+
+        let old_doc_id = self.leave_current_tab();
+        self.tab_pages.goto(index);
+        self.enter_current_tab(old_doc_id);
+    }
+
+    pub fn tab_close(&mut self) {
+        if self.tab_pages.len() == 1 {
+            return;
+        }
+
+        let old_doc = self.leave_current_tab();
+
+        let view_ids: Vec<ViewId> = self.tab_pages.active_views().map(|(v, _)| v.id).collect();
+        for doc in self.documents_mut() {
+            for &view_id in &view_ids {
+                doc.remove_view(view_id)
+            }
+        }
+
+        self.tab_pages.close_active();
+        self.enter_current_tab(old_doc);
     }
 }
 

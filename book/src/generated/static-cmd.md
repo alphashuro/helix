@@ -64,6 +64,8 @@
 | `page_cursor_down` | Move page and cursor down |  |
 | `page_cursor_half_up` | Move page and cursor half up | normal: `` <C-u> ``, `` Z<C-u> ``, `` z<C-u> ``, `` Z<backspace> ``, `` z<backspace> ``, select: `` <C-u> ``, `` Z<C-u> ``, `` z<C-u> ``, `` Z<backspace> ``, `` z<backspace> `` |
 | `page_cursor_half_down` | Move page and cursor half down | normal: `` <C-d> ``, `` Z<C-d> ``, `` z<C-d> ``, `` Z<space> ``, `` z<space> ``, select: `` <C-d> ``, `` Z<C-d> ``, `` z<C-d> ``, `` Z<space> ``, `` z<space> `` |
+| `cursor_half_up` | Move cursor half up |  |
+| `cursor_half_down` | Move cursor half down |  |
 | `select_all` | Select whole document | normal: `` % ``, select: `` % `` |
 | `select_regex` | Select all regex matches inside selections | normal: `` s ``, select: `` s `` |
 | `split_selection` | Split selections on regex matches | normal: `` S ``, select: `` S `` |
@@ -117,6 +119,7 @@
 | `code_action` | Perform code action | normal: `` <space>a ``, select: `` <space>a `` |
 | `buffer_picker` | Open buffer picker | normal: `` <space>b ``, select: `` <space>b `` |
 | `jumplist_picker` | Open jumplist picker | normal: `` <space>j ``, select: `` <space>j `` |
+| `tab_picker` | Open tab picker | normal: `` <space>t ``, `` <space><tab> ``, select: `` <space>t ``, `` <space><tab> `` |
 | `symbol_picker` | Open symbol picker |  |
 | `syntax_symbol_picker` | Open symbol picker from syntax information |  |
 | `lsp_or_syntax_symbol_picker` | Open symbol picker from LSP or syntax information | normal: `` <space>s ``, select: `` <space>s `` |
@@ -276,8 +279,8 @@
 | `select_textobject_inner` | Select inside object | normal: `` mi ``, select: `` mi `` |
 | `goto_next_function` | Goto next function | normal: `` ]f ``, select: `` ]f `` |
 | `goto_prev_function` | Goto previous function | normal: `` [f ``, select: `` [f `` |
-| `goto_next_class` | Goto next type definition | normal: `` ]t ``, select: `` ]t `` |
-| `goto_prev_class` | Goto previous type definition | normal: `` [t ``, select: `` [t `` |
+| `goto_next_class` | Goto next type definition |  |
+| `goto_prev_class` | Goto previous type definition |  |
 | `goto_next_parameter` | Goto next parameter | normal: `` ]a ``, select: `` ]a `` |
 | `goto_prev_parameter` | Goto previous parameter | normal: `` [a ``, select: `` [a `` |
 | `goto_next_comment` | Goto next comment | normal: `` ]c ``, select: `` ]c `` |

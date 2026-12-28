@@ -195,7 +195,7 @@ impl Application {
                         // NOTE: this isn't necessarily true anymore. If
                         // `--vsplit` or `--hsplit` are used, the file which is
                         // opened last is focused on.
-                        let view_id = editor.tree.focus;
+                        let view_id = editor.tab_pages.tree().focus;
                         let doc = doc_mut!(editor, &doc_id);
                         let selection = pos
                             .into_iter()
@@ -408,7 +408,7 @@ impl Application {
 
         // reset view position in case softwrap was enabled/disabled
         let scrolloff = self.editor.config().scrolloff;
-        for (view, _) in self.editor.tree.views() {
+        for (view, _) in self.editor.tab_pages.active_views() {
             let doc = doc_mut!(self.editor, &view.doc);
             view.ensure_cursor_in_view(doc, scrolloff);
         }

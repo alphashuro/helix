@@ -100,3 +100,7 @@
 | `:workspace-trust` | Allow language servers and local config for the current workspace. |
 | `:workspace-untrust` | Revoke the current workspace's trust grant or exclusion. |
 | `:workspace-exclude` | Mark the current workspace as never-prompt. Never prompts for trust again. |
+| `:tab-new`, `:tabnew` | Create a new tab page showing the current buffer. |
+| `:tab-next`, `:tn`, `:tnext`, `:tabnext` | Goto next tab. |
+| `:tab-prev`, `:tp`, `:tprev`, `:tabprev`, `:tabprevious` | Goto prev tab. |
+| `:tab-close`, `:tc`, `:tclose`, `:tabclose` | Close the current tab. |

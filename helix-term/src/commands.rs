@@ -14,6 +14,7 @@ use helix_vcs::{FileChange, Hunk};
 pub use lsp::*;
 pub use syntax::*;
 use tui::{
+    buffer::Buffer as Surface,
     text::{Span, Spans},
     widgets::Cell,
 };
@@ -48,6 +49,7 @@ use helix_view::{
     document::{FormatterError, Mode, SCRATCH_BUFFER_NAME},
     editor::{Action, Motion},
     expansion,
+    graphics::Rect,
     info::Info,
     input::KeyEvent,
     keyboard::KeyCode,
@@ -422,6 +424,7 @@ impl MappableCommand {
         code_action, "Perform code action",
         buffer_picker, "Open buffer picker",
         jumplist_picker, "Open jumplist picker",
+        tab_picker, "Open tab picker",
         symbol_picker, "Open symbol picker",
         syntax_symbol_picker, "Open symbol picker from syntax information",
         lsp_or_syntax_symbol_picker, "Open symbol picker from LSP or syntax information",
@@ -3666,7 +3669,7 @@ fn jumplist_picker(cx: &mut Context) {
         is_current: bool,
     }
 
-    for (view, _) in cx.editor.tree.views_mut() {
+    for (view, _) in cx.editor.tab_pages.active_views_mut() {
         for doc_id in view.jumps.iter().map(|e| e.0).collect::<Vec<_>>().iter() {
             let doc = doc_mut!(cx.editor, doc_id);
             view.sync_changes(doc);
@@ -3719,7 +3722,7 @@ fn jumplist_picker(cx: &mut Context) {
     let picker = Picker::new(
         columns,
         1, // path
-        cx.editor.tree.views().flat_map(|(view, _)| {
+        cx.editor.tab_pages.active_views().flat_map(|(view, _)| {
             view.jumps
                 .iter()
                 .rev()
@@ -3742,6 +3745,114 @@ fn jumplist_picker(cx: &mut Context) {
         Some((meta.id.into(), Some((line, line))))
     });
     cx.push_layer(Box::new(overlaid(picker)));
+}
+
+fn tab_picker(cx: &mut Context) {
+    struct TabMeta {
+        index: usize,
+        is_current: bool,
+        view_count: usize,
+        doc_names: String,
+    }
+
+    let current_tab = cx.editor.tab_pages.active_index();
+    let items: Vec<TabMeta> = cx
+        .editor
+        .tab_pages
+        .iter()
+        .enumerate()
+        .map(|(index, _tab)| {
+            let (tree, nodes) = cx.editor.tab_pages.get_parts(index).unwrap();
+            let view_count = tree.views(nodes).count();
+            let doc_names: String = tree
+                .views(nodes)
+                .map(|(view, _)| {
+                    cx.editor
+                        .documents
+                        .get(&view.doc)
+                        .map(|doc| {
+                            doc.path()
+                                .and_then(|p| p.file_name())
+                                .map(|f| f.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| doc.display_name().to_string())
+                        })
+                        .unwrap_or_else(|| "[scratch]".to_string())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            TabMeta {
+                index,
+                is_current: index == current_tab,
+                view_count,
+                doc_names,
+            }
+        })
+        .collect();
+
+    let columns = [
+        PickerColumn::new("index", |meta: &TabMeta, _| {
+            format!("{}", meta.index + 1).into()
+        }),
+        PickerColumn::new("flags", |meta: &TabMeta, _| {
+            if meta.is_current { "*" } else { "" }.into()
+        }),
+        PickerColumn::new("views", |meta: &TabMeta, _| {
+            format!("{}", meta.view_count).into()
+        }),
+        PickerColumn::new("buffers", |meta: &TabMeta, _| {
+            meta.doc_names.as_str().into()
+        }),
+    ];
+
+    let picker = Picker::new(columns, 3, items, (), |cx, meta: &TabMeta, _action| {
+        cx.editor.tab_goto(meta.index);
+    })
+    .with_custom_preview(|meta, area, surface, cx| {
+        render_tab_preview(cx.editor, meta.index, area, surface);
+    });
+    cx.push_layer(Box::new(overlaid(picker)));
+}
+
+/// Draw the splits of the tab at `index`, scaled to fit inside `area`.
+fn render_tab_preview(editor: &Editor, index: usize, area: Rect, surface: &mut Surface) {
+    let Some((tree, nodes)) = editor.tab_pages.get_parts(index) else {
+        return;
+    };
+    let background = editor.theme.get("ui.background");
+    let spinners = ui::ProgressSpinners::default();
+
+    for (view_id, view_area, is_focused) in tree.layout_views(area, nodes) {
+        // Too small to fit a line of text and the statusline.
+        if view_area.width == 0 || view_area.height < 2 {
+            continue;
+        }
+        let mut view = tree.get(nodes, view_id).clone();
+        let Some(doc) = editor.document(view.doc) else {
+            continue;
+        };
+        view.area = view_area;
+
+        // Render into a separate buffer since the statusline isn't clipped to its view.
+        // The extra column is for the border between splits.
+        let clip = view_area.with_width(view_area.width + 1).intersection(area);
+        let mut buffer = Surface::empty(clip);
+        buffer.clear_with(clip, background);
+        ui::EditorView::render_view_with_state(
+            editor,
+            doc,
+            &view,
+            area,
+            &mut buffer,
+            is_focused,
+            false,
+            &spinners,
+        );
+        surface.merge(&buffer);
+    }
+
+    // Rendering a focused view caches its cursor position, which is only valid in the preview.
+    editor.cursor_cache.reset();
 }
 
 fn changed_file_picker(cx: &mut Context) {
@@ -3897,6 +4008,9 @@ pub fn command_palette(cx: &mut Context) {
                 ui::PickerColumn::new("doc", |item: &MappableCommand, _| item.doc().into()),
             ];
 
+            // Commands open their UI through callbacks, which must run after the palette closed.
+            let callbacks = ui::picker::DeferredCallbacks::default();
+            let deferred = callbacks.clone();
             let picker = Picker::new(columns, 0, commands, keymap, move |cx, command, _action| {
                 let mut ctx = Context {
                     register,
@@ -3909,8 +4023,9 @@ pub fn command_palette(cx: &mut Context) {
                 let focus = view!(ctx.editor).id;
 
                 command.execute(&mut ctx);
+                callbacks.borrow_mut().append(&mut ctx.callback);
 
-                if ctx.editor.tree.contains(focus) {
+                if ctx.editor.tab_pages.active_contains(focus) {
                     let config = ctx.editor.config();
                     let mode = ctx.editor.mode();
                     let view = view_mut!(ctx.editor, focus);
@@ -3922,7 +4037,8 @@ pub fn command_palette(cx: &mut Context) {
                         doc.append_changes_to_history(view);
                     }
                 }
-            });
+            })
+            .with_deferred_callbacks(deferred);
             compositor.push(Box::new(overlaid(picker)));
         },
     ));
@@ -4039,7 +4155,7 @@ async fn make_format_callback(
     let format = format.await;
 
     let call: job::Callback = Callback::Editor(Box::new(move |editor| {
-        if !editor.documents.contains_key(&doc_id) || !editor.tree.contains(view_id) {
+        if !editor.documents.contains_key(&doc_id) || !editor.tab_pages.active_contains(view_id) {
             return;
         }
 
@@ -6181,11 +6297,13 @@ fn match_brackets(cx: &mut Context) {
 //
 
 fn jump_forward(cx: &mut Context) {
-    cx.editor.jump_forward(cx.editor.tree.focus, cx.count());
+    cx.editor
+        .jump_forward(cx.editor.tab_pages.tree().focus, cx.count());
 }
 
 fn jump_backward(cx: &mut Context) {
-    cx.editor.jump_backward(cx.editor.tree.focus, cx.count());
+    cx.editor
+        .jump_backward(cx.editor.tab_pages.tree().focus, cx.count());
 }
 
 fn save_selection(cx: &mut Context) {
@@ -6274,7 +6392,7 @@ fn vsplit_new(cx: &mut Context) {
 }
 
 fn wclose(cx: &mut Context) {
-    if cx.editor.tree.views().count() == 1 {
+    if cx.editor.tab_pages.active_views().count() == 1 {
         if let Err(err) = typed::buffers_remaining_impl(cx.editor) {
             cx.editor.set_error(err.to_string());
             return;
@@ -6288,8 +6406,8 @@ fn wclose(cx: &mut Context) {
 fn wonly(cx: &mut Context) {
     let views = cx
         .editor
-        .tree
-        .views()
+        .tab_pages
+        .active_views()
         .map(|(v, focus)| (v.id, focus))
         .collect::<Vec<_>>();
     for (view_id, focus) in views {

@@ -30,9 +30,11 @@ use tui::widgets::Widget;
 
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::HashMap,
     io::Read,
     path::Path,
+    rc::Rc,
     sync::{
         atomic::{self, AtomicUsize},
         Arc,
@@ -79,6 +81,9 @@ impl From<DocumentId> for PathOrId<'_> {
 }
 
 type FileCallback<T> = Box<dyn for<'a> Fn(&'a Editor, &'a T) -> Option<FileLocation<'a>>>;
+/// Compositor callbacks queued by the picker's `callback_fn`, see [`Picker::with_deferred_callbacks`].
+pub type DeferredCallbacks = Rc<RefCell<Vec<compositor::Callback>>>;
+type CustomPreviewCallback<T> = Box<dyn Fn(&T, Rect, &mut Surface, &mut Context) + 'static>;
 
 /// File path and range of lines (used to align and highlight lines)
 pub type FileLocation<'a> = (PathOrId<'a>, Option<(usize, usize)>);
@@ -266,6 +271,10 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     read_buffer: Vec<u8>,
     /// Given an item in the picker, return the file path and line number to display.
     file_fn: Option<FileCallback<T>>,
+    /// Optional custom preview renderer occupying the full inner preview box.
+    custom_preview_fn: Option<CustomPreviewCallback<T>>,
+    /// Compositor callbacks to run once an option was chosen.
+    deferred_callbacks: DeferredCallbacks,
     /// An event handler for syntax highlighting the currently previewed file.
     preview_highlight_handler: Sender<Arc<Path>>,
     dynamic_query_handler: Option<Sender<DynamicQueryChange>>,
@@ -392,6 +401,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             preview_cache: HashMap::new(),
             read_buffer: Vec::with_capacity(1024),
             file_fn: None,
+            custom_preview_fn: None,
+            deferred_callbacks: DeferredCallbacks::default(),
             preview_highlight_handler: PreviewHighlightHandler::<T, D>::default().spawn(),
             dynamic_query_handler: None,
         }
@@ -421,6 +432,22 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         // assumption: if we have a preview we are matching paths... If this is ever
         // not true this could be a separate builder function
         self.matcher.update_config(Config::DEFAULT.match_paths());
+        self
+    }
+
+    pub fn with_custom_preview(
+        mut self,
+        preview_fn: impl Fn(&T, Rect, &mut Surface, &mut Context) + 'static,
+    ) -> Self {
+        self.custom_preview_fn = Some(Box::new(preview_fn));
+        self.matcher.update_config(Config::DEFAULT.match_paths());
+        self
+    }
+
+    /// Run the compositor callbacks that `callback_fn` adds to `callbacks`. When choosing an
+    /// option closes the picker they run after it was removed, so they can push new layers.
+    pub fn with_deferred_callbacks(mut self, callbacks: DeferredCallbacks) -> Self {
+        self.deferred_callbacks = callbacks;
         self
     }
 
@@ -890,11 +917,19 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         const BLOCK: Block<'_> = Block::bordered();
 
         // calculate the inner area inside the box
-        let inner = BLOCK.inner(area);
+        let box_inner = BLOCK.inner(area);
+        BLOCK.render(area, surface);
+
+        if let Some(custom_preview_fn) = self.custom_preview_fn.as_ref() {
+            if let Some(current) = self.matcher.snapshot().get_matched_item(self.cursor) {
+                custom_preview_fn(current.data, box_inner, surface, cx);
+            }
+            return;
+        }
+
         // 1 column gap on either side
         let margin = Margin::horizontal(1);
-        let inner = inner.inner(margin);
-        BLOCK.render(area, surface);
+        let inner = box_inner.inner(margin);
 
         if let Some((preview, range)) = self.get_preview(cx.editor) {
             let doc = match preview.document() {
@@ -1032,8 +1067,9 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         // |         | |         |
         // +---------+ +---------+
 
+        let has_preview = self.file_fn.is_some() || self.custom_preview_fn.is_some();
         let render_preview =
-            self.show_preview && self.file_fn.is_some() && area.width > MIN_AREA_WIDTH_FOR_PREVIEW;
+            self.show_preview && has_preview && area.width > MIN_AREA_WIDTH_FOR_PREVIEW;
 
         let picker_width = if render_preview {
             area.width / 2
@@ -1083,7 +1119,13 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                         compositor.last_picker = compositor.pop();
                     })
                 };
-            EventResult::Consumed(Some(callback))
+            let deferred = picker.deferred_callbacks.take();
+            EventResult::Consumed(Some(Box::new(move |compositor, ctx| {
+                callback(compositor, ctx);
+                for callback in deferred {
+                    callback(compositor, ctx);
+                }
+            })))
         };
 
         match key_event {
@@ -1109,6 +1151,14 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
             alt!(Enter) => {
                 if let Some(option) = self.selection() {
                     (self.callback_fn)(ctx, option, self.default_action);
+                }
+                let deferred = self.deferred_callbacks.take();
+                if !deferred.is_empty() {
+                    return EventResult::Consumed(Some(Box::new(move |compositor, ctx| {
+                        for callback in deferred {
+                            callback(compositor, ctx);
+                        }
+                    })));
                 }
             }
             key!(Enter) => {
@@ -1175,8 +1225,9 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         let inner = block.inner(area);
 
         // prompt area
+        let has_preview = self.file_fn.is_some() || self.custom_preview_fn.is_some();
         let render_preview =
-            self.show_preview && self.file_fn.is_some() && area.width > MIN_AREA_WIDTH_FOR_PREVIEW;
+            self.show_preview && has_preview && area.width > MIN_AREA_WIDTH_FOR_PREVIEW;
 
         let picker_width = if render_preview {
             area.width / 2
