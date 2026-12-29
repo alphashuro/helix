@@ -3391,8 +3391,9 @@ fn file_explorer(cx: &mut Context) {
 }
 
 fn file_explorer_in_current_buffer_directory(cx: &mut Context) {
-    let doc_dir = doc!(cx.editor)
-        .path()
+    let doc_path = doc!(cx.editor).path().map(|path| path.to_path_buf());
+    let doc_dir = doc_path
+        .as_ref()
         .and_then(|path| path.parent().map(|path| path.to_path_buf()));
 
     let path = match doc_dir {
@@ -3412,8 +3413,13 @@ fn file_explorer_in_current_buffer_directory(cx: &mut Context) {
         }
     };
 
-    if let Err(err) = crate::file_manager::open_directory_buffer(cx.editor, path, Action::Replace) {
-        cx.editor.set_error(format!("{err}"));
+    match crate::file_manager::open_directory_buffer(cx.editor, path, Action::Replace) {
+        Ok(doc_id) => {
+            if let Some(name) = doc_path.as_ref().and_then(|path| path.file_name()) {
+                crate::file_manager::focus_entry(cx.editor, doc_id, name);
+            }
+        }
+        Err(err) => cx.editor.set_error(format!("{err}")),
     }
 }
 

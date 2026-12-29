@@ -98,6 +98,23 @@ pub fn open_directory_buffer(
     Ok(id)
 }
 
+/// Move the cursor of the focused view to the entry with the given name. Does nothing if the
+/// directory buffer has no such entry, for example because the file is hidden.
+pub fn focus_entry(editor: &mut Editor, doc_id: DocumentId, name: &OsStr) {
+    let Some(line) = editor.directory_buffer_state(doc_id).and_then(|state| {
+        state
+            .entries
+            .iter()
+            .position(|entry| entry.relative_path.as_os_str() == name)
+    }) else {
+        return;
+    };
+    let view_id = view!(editor).id;
+    let doc = doc_mut!(editor, &doc_id);
+    let pos = doc.text().line_to_char(line);
+    doc.set_selection(view_id, Selection::point(pos));
+}
+
 pub fn refresh_directory_buffer(editor: &mut Editor, doc_id: DocumentId) -> Result<()> {
     let state = editor
         .directory_buffer_state(doc_id)
