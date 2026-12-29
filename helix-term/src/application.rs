@@ -616,6 +616,9 @@ impl Application {
         );
 
         doc.set_last_saved_revision(doc_save_event.revision, doc_save_event.save_time);
+        if let Some(quickfix) = &mut self.editor.quickfix {
+            quickfix.unsaved.remove(&doc_save_event.doc_id);
+        }
 
         let lines = doc_save_event.text.len_lines();
         let size = doc_save_event.text.len_bytes();
@@ -1024,9 +1027,10 @@ impl Application {
                         let language_server = language_server!();
                         if language_server.is_initialized() {
                             let offset_encoding = language_server.offset_encoding();
-                            let res = self
-                                .editor
-                                .apply_workspace_edit(offset_encoding, &params.edit);
+                            let res =
+                                crate::quickfix::show_edits_of(&mut self.editor, |editor| {
+                                    editor.apply_workspace_edit(offset_encoding, &params.edit)
+                                });
 
                             Ok(json!(lsp::ApplyWorkspaceEditResponse {
                                 applied: res.is_ok(),

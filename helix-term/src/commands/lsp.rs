@@ -654,7 +654,8 @@ pub fn code_action(cx: &mut Context) {
                     return;
                 }
                 // Always present on validate.
-                action.unwrap().execute(editor);
+                let action = action.unwrap();
+                crate::quickfix::show_edits_of(editor, |editor| action.execute(editor));
             });
             picker.move_down(); // pre-select the first item
 
@@ -1220,9 +1221,10 @@ pub fn rename_symbol(cx: &mut Context) {
 
                 match block_on(future) {
                     Ok(edits) => {
-                        let _ = cx
-                            .editor
-                            .apply_workspace_edit(offset_encoding, &edits.unwrap_or_default());
+                        let edits = edits.unwrap_or_default();
+                        crate::quickfix::show_edits_of(cx.editor, |editor| {
+                            let _ = editor.apply_workspace_edit(offset_encoding, &edits);
+                        });
                     }
                     Err(err) => cx.editor.set_error(err.to_string()),
                 }

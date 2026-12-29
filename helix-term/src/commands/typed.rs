@@ -73,7 +73,9 @@ fn exit(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow:
         return Ok(());
     }
 
-    if doc!(cx.editor).is_modified() {
+    let doc = doc!(cx.editor);
+    // Writing the quickfix list can save other buffers.
+    if doc.is_modified() || cx.editor.is_quickfix(doc.id()) {
         write_impl(
             cx,
             args.first(),
@@ -93,7 +95,9 @@ fn force_exit(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> a
         return Ok(());
     }
 
-    if doc!(cx.editor).is_modified() {
+    let doc = doc!(cx.editor);
+    // Writing the quickfix list can save other buffers.
+    if doc.is_modified() || cx.editor.is_quickfix(doc.id()) {
         write_impl(
             cx,
             args.first(),
@@ -393,6 +397,9 @@ fn write_impl(
                 cx.editor.set_error(format!("{err}"));
             }
             return Ok(());
+        }
+        if path.is_none() && cx.editor.is_quickfix(doc_id) {
+            return crate::quickfix::apply(cx.editor);
         }
     }
 
@@ -873,6 +880,14 @@ pub fn write_all_impl(
     cx: &mut compositor::Context,
     options: WriteAllOptions,
 ) -> anyhow::Result<()> {
+    // Applying the quickfix list can modify other buffers, so it has to happen first.
+    let quickfix_id = cx.editor.quickfix.as_ref().map(|quickfix| quickfix.doc_id);
+    if quickfix_id.is_some_and(|id| doc!(cx.editor, &id).is_modified()) {
+        crate::quickfix::apply(cx.editor)?;
+        // Wait for the changed files to be saved, otherwise they are saved again below.
+        cx.block_try_flush_writes()?;
+    }
+
     let mut errors: Vec<&'static str> = Vec::new();
     let config = cx.editor.config();
     let saves: Vec<_> = cx
@@ -2888,7 +2903,11 @@ fn move_buffer_impl(
         }
     }
 
-    if let Err(err) = cx.editor.move_path(&old_path, new_path.as_ref()) {
+    // Language servers can update references to the file.
+    let result = crate::quickfix::show_edits_of(cx.editor, |editor| {
+        editor.move_path(&old_path, new_path.as_ref())
+    });
+    if let Err(err) = result {
         bail!("Could not move file: {err}");
     }
     Ok(())
@@ -4165,6 +4184,94 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         completer: CommandCompleter::none(),
         signature: Signature { positionals: (0, None), ..Signature::DEFAULT },
     },
+    TypableCommand {
+        name: "quickfix-open",
+        aliases: &["qo", "copen"],
+        doc: "Open or focus the quickfix window.",
+        fun: quickfix_open,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-close",
+        aliases: &["qc", "cclose"],
+        doc: "Close the quickfix window.",
+        fun: quickfix_close,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-next",
+        aliases: &["qn", "qnext", "cn", "cnext"],
+        doc: "Goto next item in the quickfix list. Accepts an optional count.",
+        fun: quickfix_next,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(1)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-previous",
+        aliases: &["qp", "qprev", "cp", "cprev", "cprevious"],
+        doc: "Goto previous item in the quickfix list. Accepts an optional count.",
+        fun: quickfix_previous,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(1)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-first",
+        aliases: &["cfirst"],
+        doc: "Goto first item in the quickfix list.",
+        fun: quickfix_first,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-last",
+        aliases: &["clast"],
+        doc: "Goto last item in the quickfix list.",
+        fun: quickfix_last,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-diagnostics",
+        aliases: &[],
+        doc: "Show diagnostics of the current buffer in the quickfix list.",
+        fun: quickfix_diagnostics,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-workspace-diagnostics",
+        aliases: &[],
+        doc: "Show diagnostics of the workspace in the quickfix list.",
+        fun: quickfix_workspace_diagnostics,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-changes",
+        aliases: &[],
+        doc: "Show version control changes of the current buffer in the quickfix list.",
+        fun: quickfix_changes,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-workspace-changes",
+        aliases: &[],
+        doc: "Show version control changes of all files in the quickfix list.",
+        fun: quickfix_workspace_changes,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(0)), ..Signature::DEFAULT },
+    },
+    TypableCommand {
+        name: "quickfix-global-search",
+        aliases: &["grep"],
+        doc: "Search the workspace for a regex and show matches in the quickfix list. Uses the last search if no pattern is given.",
+        fun: quickfix_global_search,
+        completer: CommandCompleter::none(),
+        signature: Signature { positionals: (0, Some(1)), raw_after: Some(0), ..Signature::DEFAULT },
+    },
 ];
 
 pub static TYPABLE_COMMAND_MAP: LazyLock<HashMap<&'static str, &'static TypableCommand>> =
@@ -4217,7 +4324,9 @@ pub(super) fn execute_command(
             .expect("arg parsing cannot fail when validation is turned off")
     };
 
-    (cmd.fun)(cx, args, event).map_err(|err| anyhow!("'{}': {err}", cmd.name))
+    let result = (cmd.fun)(cx, args, event).map_err(|err| anyhow!("'{}': {err}", cmd.name));
+    cx.editor.report_rejected_quickfix_edit();
+    result
 }
 
 #[allow(clippy::unnecessary_unwrap)]
@@ -4717,4 +4826,181 @@ fn tab_close(
     cx.editor.tab_close();
 
     Ok(())
+}
+
+fn quickfix_open(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    crate::quickfix::open(cx.editor)
+}
+
+fn quickfix_close(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    crate::quickfix::close(cx.editor)
+}
+
+fn quickfix_count(args: &Args) -> anyhow::Result<isize> {
+    let count = args.first().map_or(Ok(1), |count| count.parse())?;
+    ensure!(count > 0, "count must be greater than zero");
+    Ok(count)
+}
+
+fn quickfix_next(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    crate::quickfix::step(cx.editor, quickfix_count(&args)?)
+}
+
+fn quickfix_previous(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    crate::quickfix::step(cx.editor, -quickfix_count(&args)?)
+}
+
+fn quickfix_first(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    crate::quickfix::first(cx.editor)
+}
+
+fn quickfix_last(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    crate::quickfix::last(cx.editor)
+}
+
+fn quickfix_diagnostics(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let entries = crate::quickfix::document_diagnostics(cx.editor)?;
+    crate::quickfix::show(cx.editor, entries)
+}
+
+fn quickfix_workspace_diagnostics(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let entries = crate::quickfix::workspace_diagnostics(cx.editor)?;
+    crate::quickfix::show(cx.editor, entries)
+}
+
+fn quickfix_changes(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let entries = crate::quickfix::document_changes(cx.editor)?;
+    crate::quickfix::show(cx.editor, entries)
+}
+
+fn quickfix_workspace_changes(
+    cx: &mut compositor::Context,
+    _args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let entries = crate::quickfix::workspace_changes(cx.editor);
+    show_quickfix_when_ready(cx, entries);
+    Ok(())
+}
+
+fn quickfix_global_search(
+    cx: &mut compositor::Context,
+    args: Args,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let pattern = match args.first().filter(|pattern| !pattern.is_empty()) {
+        Some(pattern) => {
+            // Allow continuing with `n` and `N` in the opened files.
+            cx.editor.registers.push('/', pattern.to_string())?;
+            cx.editor.registers.last_search_register = '/';
+            pattern.to_string()
+        }
+        None => {
+            let register = cx.editor.registers.last_search_register;
+            cx.editor
+                .registers
+                .first(register, cx.editor)
+                .map(|pattern| pattern.into_owned())
+                .ok_or_else(|| anyhow!("No previous search"))?
+        }
+    };
+    let entries = search_for_quickfix(cx.editor, &pattern)?;
+    cx.editor.set_status(format!("Searching for '{pattern}'"));
+    show_quickfix_when_ready(cx, entries);
+    Ok(())
+}
+
+fn show_quickfix_when_ready(
+    cx: &mut compositor::Context,
+    entries: impl Future<Output = anyhow::Result<Vec<QuickfixEntry>>> + Send + 'static,
+) {
+    cx.jobs.callback(async move {
+        let entries = entries.await;
+        Ok(Callback::Editor(Box::new(move |editor| {
+            let result = entries.and_then(|entries| crate::quickfix::show(editor, entries));
+            if let Err(err) = result {
+                editor.set_error(err.to_string());
+            }
+        })))
+    });
 }

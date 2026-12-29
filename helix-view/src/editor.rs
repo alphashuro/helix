@@ -10,6 +10,7 @@ use crate::{
     handlers::Handlers,
     info::Info,
     input::KeyEvent,
+    quickfix::{EditedPositions, Quickfix, QUICKFIX_BUFFER_NAME},
     register::Registers,
     tab_page::{TabPage, TabPages},
     theme::{self, Theme},
@@ -1295,6 +1296,9 @@ pub struct Editor {
     pub next_document_id: DocumentId,
     pub documents: BTreeMap<DocumentId, Document>,
     pub directory_buffers: HashMap<DocumentId, DirectoryBufferState>,
+    pub quickfix: Option<Quickfix>,
+    /// Positions changed by workspace edits, only recorded while this is `Some`.
+    pub edited_positions: Option<BTreeMap<DocumentId, EditedPositions>>,
 
     // We Flatten<> to resolve the inner DocumentSavedEventFuture. For that we need a stream of streams, hence the Once<>.
     // https://stackoverflow.com/a/66875668
@@ -1450,6 +1454,8 @@ impl Editor {
             next_document_id: DocumentId::default(),
             documents: BTreeMap::new(),
             directory_buffers: HashMap::new(),
+            quickfix: None,
+            edited_positions: None,
             saves: HashMap::new(),
             save_queue: SelectAll::new(),
             write_count: 0,
@@ -1949,6 +1955,11 @@ impl Editor {
         let scrolloff = self.config().scrolloff;
         let view = self.tab_pages.get_active_mut(current_view);
 
+        // The limit was chosen for the previous document.
+        if view.doc != doc_id && view.max_height.is_some() {
+            self.set_max_height(current_view, None);
+        }
+        let view = self.tab_pages.get_active_mut(current_view);
         view.doc = doc_id;
         let doc = doc_mut!(self, &doc_id);
 
@@ -1981,6 +1992,7 @@ impl Editor {
                 let remove_empty_scratch = !doc.is_modified()
                     // If the buffer has no path and is not modified, it is an empty scratch buffer.
                     && doc.path().is_none()
+                    && !self.is_quickfix(doc.id)
                     // If the buffer we are changing to is not this buffer
                     && id != doc.id
                     // Ensure the buffer is not displayed in any other splits.
@@ -2128,6 +2140,33 @@ impl Editor {
         self.document_by_path(path).map(|doc| doc.id)
     }
 
+    pub fn is_quickfix(&self, doc_id: DocumentId) -> bool {
+        self.quickfix
+            .as_ref()
+            .is_some_and(|quickfix| quickfix.doc_id == doc_id)
+    }
+
+    /// Show an error if an edit of a location in the quickfix list was rejected.
+    pub fn report_rejected_quickfix_edit(&mut self) {
+        let is_rejected = self
+            .quickfix
+            .as_ref()
+            .and_then(|quickfix| self.documents.get_mut(&quickfix.doc_id))
+            .and_then(|doc| doc.quickfix_locations.as_mut())
+            .is_some_and(|locations| std::mem::take(&mut locations.edit_rejected));
+        if is_rejected {
+            self.set_error("Only the text after the location can be edited in the quickfix list");
+        }
+    }
+
+    /// Create a buffer for the quickfix list. It isn't displayed yet.
+    pub fn new_quickfix_list(&mut self) {
+        let mut doc = Document::default(self.config.clone(), self.syn_loader.clone());
+        doc.unnamed_label = QUICKFIX_BUFFER_NAME;
+        let doc_id = self.new_document(doc);
+        self.quickfix = Some(Quickfix::new(doc_id));
+    }
+
     pub fn is_directory_buffer(&self, doc_id: DocumentId) -> bool {
         self.directory_buffers.contains_key(&doc_id)
     }
@@ -2269,6 +2308,9 @@ impl Editor {
 
         let doc = self.documents.remove(&doc_id).unwrap();
         self.directory_buffers.remove(&doc_id);
+        if self.is_quickfix(doc_id) {
+            self.quickfix = None;
+        }
 
         // If the document we removed was visible in all views, we will have no more views. We don't
         // want to close the editor just for a simple buffer close, so we need to create a new view
@@ -2395,6 +2437,8 @@ impl Editor {
     pub fn swap_split_in_direction(&mut self, direction: tree::Direction) {
         let (tree, nodes) = self.tab_pages.active_parts_mut();
         tree.swap_split_in_direction(nodes, direction);
+        // The heights depend on the views.
+        tree.recalculate(nodes);
     }
 
     pub fn transpose_view(&mut self) {

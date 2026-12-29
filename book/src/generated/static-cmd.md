@@ -105,6 +105,7 @@
 | `file_explorer` | Open file explorer in workspace root | normal: `` <space>e ``, select: `` <space>e `` |
 | `file_explorer_in_current_buffer_directory` | Open file explorer at current buffer's directory | normal: `` <space>. ``, select: `` <space>. `` |
 | `file_explorer_in_current_directory` | Open file explorer at current working directory |  |
+| `quickfix_select` | Jump to the location under cursor in the quickfix list |  |
 | `file_manager_select` | Open file or enter directory under cursor in file manager |  |
 | `file_manager_select_horizontal` | Open file or enter directory in a horizontal split in file manager |  |
 | `file_manager_select_vertical` | Open file or enter directory in a vertical split in file manager |  |

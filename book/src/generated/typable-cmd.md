@@ -104,3 +104,14 @@
 | `:tab-next`, `:tn`, `:tnext`, `:tabnext` | Goto next tab. |
 | `:tab-prev`, `:tp`, `:tprev`, `:tabprev`, `:tabprevious` | Goto prev tab. |
 | `:tab-close`, `:tc`, `:tclose`, `:tabclose` | Close the current tab. |
+| `:quickfix-open`, `:qo`, `:copen` | Open or focus the quickfix window. |
+| `:quickfix-close`, `:qc`, `:cclose` | Close the quickfix window. |
+| `:quickfix-next`, `:qn`, `:qnext`, `:cn`, `:cnext` | Goto next item in the quickfix list. Accepts an optional count. |
+| `:quickfix-previous`, `:qp`, `:qprev`, `:cp`, `:cprev`, `:cprevious` | Goto previous item in the quickfix list. Accepts an optional count. |
+| `:quickfix-first`, `:cfirst` | Goto first item in the quickfix list. |
+| `:quickfix-last`, `:clast` | Goto last item in the quickfix list. |
+| `:quickfix-diagnostics` | Show diagnostics of the current buffer in the quickfix list. |
+| `:quickfix-workspace-diagnostics` | Show diagnostics of the workspace in the quickfix list. |
+| `:quickfix-changes` | Show version control changes of the current buffer in the quickfix list. |
+| `:quickfix-workspace-changes` | Show version control changes of all files in the quickfix list. |
+| `:quickfix-global-search`, `:grep` | Search the workspace for a regex and show matches in the quickfix list. Uses the last search if no pattern is given. |

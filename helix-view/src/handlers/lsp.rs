@@ -134,6 +134,9 @@ impl Editor {
 
         let view = view_mut!(self, view_id);
         doc.append_changes_to_history(view);
+        if let Some(edited) = &mut self.edited_positions {
+            edited.entry(doc_id).or_default().record(&transaction);
+        }
         Ok(())
     }
 

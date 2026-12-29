@@ -24,20 +24,21 @@ use helix_core::{
 };
 use helix_view::{
     annotations::diagnostics::DiagnosticFilter,
-    document::{Mode, SCRATCH_BUFFER_NAME},
+    document::Mode,
     editor::{CompleteAction, CursorShapeConfig},
     graphics::{Color, CursorKind, Modifier, Rect, Style},
     input::{KeyEvent, MouseButton, MouseEvent, MouseEventKind},
     keyboard::{KeyCode, KeyModifiers},
     Document, Editor, Theme, View,
 };
-use std::{mem::take, num::NonZeroUsize, ops, path::PathBuf, rc::Rc};
+use std::{mem::take, num::NonZeroUsize, ops, path::Path, rc::Rc};
 
 use tui::{buffer::Buffer as Surface, text::Span};
 
 pub struct EditorView {
     pub keymaps: Keymaps,
     file_manager_keymaps: Keymaps,
+    quickfix_keymaps: Keymaps,
     on_next_key: Option<(OnKeyCallback, OnKeyCallbackKind)>,
     pseudo_pending: Vec<KeyEvent>,
     pub(crate) last_insert: (commands::MappableCommand, Vec<InsertEvent>),
@@ -60,17 +61,17 @@ pub enum InsertEvent {
 
 impl EditorView {
     pub fn new(keymaps: Keymaps) -> Self {
-        let mut file_manager_map = std::collections::HashMap::new();
-        file_manager_map.insert(
-            helix_view::document::Mode::Normal,
-            crate::keymap::file_manager_default(),
-        );
-        let file_manager_keymaps =
-            Keymaps::new(Box::new(arc_swap::access::Constant(file_manager_map)));
+        let normal_mode_keymaps = |keymap| {
+            let map = std::collections::HashMap::from([(Mode::Normal, keymap)]);
+            Keymaps::new(Box::new(arc_swap::access::Constant(map)))
+        };
+        let file_manager_keymaps = normal_mode_keymaps(crate::keymap::file_manager_default());
+        let quickfix_keymaps = normal_mode_keymaps(crate::keymap::quickfix_default());
 
         Self {
             keymaps,
             file_manager_keymaps,
+            quickfix_keymaps,
             on_next_key: None,
             pseudo_pending: Vec::new(),
             last_insert: (commands::MappableCommand::normal_mode, Vec::new()),
@@ -693,7 +694,6 @@ impl EditorView {
 
     /// Render bufferline at the top
     pub fn render_bufferline(editor: &Editor, viewport: Rect, surface: &mut Surface) {
-        let scratch = PathBuf::from(SCRATCH_BUFFER_NAME); // default filename to use for scratch buffer
         surface.clear_with(
             viewport,
             editor
@@ -718,7 +718,7 @@ impl EditorView {
         for doc in editor.documents() {
             let fname = doc
                 .path()
-                .unwrap_or(&scratch)
+                .unwrap_or(Path::new(doc.unnamed_label))
                 .file_name()
                 .unwrap_or_default()
                 .to_str()
@@ -969,8 +969,17 @@ impl EditorView {
         event: KeyEvent,
     ) -> Option<KeymapResult> {
         let mut last_mode = mode;
-        let is_directory_buffer =
-            mode == Mode::Normal && cxt.editor.is_directory_buffer(doc!(cxt.editor).id());
+        let doc_id = doc!(cxt.editor).id();
+        // Special buffers have additional bindings.
+        let buffer_keymaps = if mode != Mode::Normal {
+            None
+        } else if cxt.editor.is_directory_buffer(doc_id) {
+            Some(&mut self.file_manager_keymaps)
+        } else if cxt.editor.is_quickfix(doc_id) && self.keymaps.pending().is_empty() {
+            Some(&mut self.quickfix_keymaps)
+        } else {
+            None
+        };
         let mut execute_command = |command: &commands::MappableCommand,
                                    cxt: &mut commands::Context| {
             command.execute(cxt);
@@ -997,12 +1006,9 @@ impl EditorView {
             last_mode = current_mode;
         };
 
-        if is_directory_buffer {
-            let key_result = self.file_manager_keymaps.get(mode, event);
-            cxt.editor.autoinfo = self
-                .file_manager_keymaps
-                .sticky()
-                .map(|node| node.infobox());
+        if let Some(keymaps) = buffer_keymaps {
+            let key_result = keymaps.get(mode, event);
+            cxt.editor.autoinfo = keymaps.sticky().map(|node| node.infobox());
             match &key_result {
                 KeymapResult::Matched(command) => {
                     execute_command(command, cxt);
@@ -1626,6 +1632,8 @@ impl Component for EditorView {
                 if cx.editor.should_close() {
                     return EventResult::Ignored(None);
                 }
+
+                cx.editor.report_rejected_quickfix_edit();
 
                 let config = cx.editor.config();
                 let mode = cx.editor.mode();

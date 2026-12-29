@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
 };
 
-pub use default::file_manager_default;
+pub use default::{file_manager_default, quickfix_default};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct KeyTrieNode {

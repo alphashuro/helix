@@ -15,6 +15,7 @@ pub mod handlers;
 pub mod info;
 pub mod input;
 pub mod keyboard;
+pub mod quickfix;
 pub mod register;
 pub mod tab_page;
 pub mod theme;

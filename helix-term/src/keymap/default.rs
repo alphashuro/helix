@@ -416,6 +416,12 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
     )
 }
 
+pub fn quickfix_default() -> KeyTrie {
+    keymap!({ "Quickfix"
+        "ret" => quickfix_select,
+    })
+}
+
 pub fn file_manager_default() -> KeyTrie {
     keymap!({ "File manager"
         "ret" => file_manager_select,

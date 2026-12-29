@@ -12,6 +12,7 @@ use tokio::time::Instant;
 use crate::diff::worker::DiffWorker;
 
 pub use imara_diff::Hunk;
+pub use worker::diff_ropes;
 
 mod line_cache;
 mod worker;

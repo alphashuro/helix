@@ -53,6 +53,7 @@ use helix_view::{
     info::Info,
     input::KeyEvent,
     keyboard::KeyCode,
+    quickfix::{self, QuickfixEntry},
     theme::Style,
     tree,
     view::View,
@@ -92,6 +93,7 @@ use helix_stdx::Url;
 use serde::de::{self, Deserialize, Deserializer};
 use std::sync::LazyLock;
 
+use grep_matcher::Matcher as _;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{sinks, BinaryDetection, SearcherBuilder};
 use ignore::{DirEntry, WalkBuilder, WalkState};
@@ -410,6 +412,7 @@ impl MappableCommand {
         file_explorer, "Open file explorer in workspace root",
         file_explorer_in_current_buffer_directory, "Open file explorer at current buffer's directory",
         file_explorer_in_current_directory, "Open file explorer at current working directory",
+        quickfix_select, "Jump to the location under cursor in the quickfix list",
         file_manager_select, "Open file or enter directory under cursor in file manager",
         file_manager_select_horizontal, "Open file or enter directory in a horizontal split in file manager",
         file_manager_select_vertical, "Open file or enter directory in a vertical split in file manager",
@@ -2625,6 +2628,170 @@ fn make_search_word_bounded(cx: &mut Context) {
     }
 }
 
+type OpenDocuments = Vec<(Option<PathBuf>, Rope)>;
+
+/// Search all files in `root`, using the text of open `documents` instead of the file on disk.
+/// Calls `on_match` with the path, the 0-indexed line and the content of the matching lines until
+/// it returns `false`. The order of files is not specified.
+fn search_files(
+    root: &Path,
+    matcher: &grep_regex::RegexMatcher,
+    config: &helix_view::editor::FilePickerConfig,
+    documents: &OpenDocuments,
+    on_match: impl Fn(&Path, usize, &str) -> bool + Sync,
+) {
+    let dedup_symlinks = config.deduplicate_links;
+    let absolute_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+
+    let searcher = SearcherBuilder::new()
+        .binary_detection(BinaryDetection::quit(b'\x00'))
+        .multi_line(true)
+        .build();
+    WalkBuilder::new(root)
+        .hidden(config.hidden)
+        .parents(config.parents)
+        .ignore(config.ignore)
+        .follow_links(config.follow_symlinks)
+        .git_ignore(config.git_ignore)
+        .git_global(config.git_global)
+        .git_exclude(config.git_exclude)
+        .max_depth(config.max_depth)
+        .filter_entry(move |entry| filter_picker_entry(entry, &absolute_root, dedup_symlinks))
+        .add_custom_ignore_filename(helix_loader::config_dir().join("ignore"))
+        .add_custom_ignore_filename(".helix/ignore")
+        .build_parallel()
+        .run(|| {
+            let mut searcher = searcher.clone();
+            let on_match = &on_match;
+            Box::new(move |entry: Result<DirEntry, ignore::Error>| -> WalkState {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(_) => return WalkState::Continue,
+                };
+
+                if !entry.path().is_file() {
+                    return WalkState::Continue;
+                }
+
+                let mut stop = false;
+                let sink = sinks::UTF8(|line_start, line_content| {
+                    let line_start = line_start as usize - 1;
+                    stop = !on_match(entry.path(), line_start, line_content);
+
+                    Ok(!stop)
+                });
+                let doc = documents.iter().find(|&(doc_path, _)| {
+                    doc_path
+                        .as_ref()
+                        .is_some_and(|doc_path| doc_path == entry.path())
+                });
+
+                let result = if let Some((_, doc)) = doc {
+                    // there is already a buffer for this file
+                    // search the buffer instead of the file because it's faster
+                    // and captures new edits without requiring a save
+                    if searcher.multi_line_with_matcher(matcher) {
+                        // in this case a continuous buffer is required
+                        // convert the rope to a string
+                        let text = doc.to_string();
+                        searcher.search_slice(matcher, text.as_bytes(), sink)
+                    } else {
+                        searcher.search_reader(matcher, RopeReader::new(doc.slice(..)), sink)
+                    }
+                } else {
+                    searcher.search_path(matcher, entry.path(), sink)
+                };
+
+                if let Err(err) = result {
+                    log::error!("Global search error: {}, {}", entry.path().display(), err);
+                }
+                if stop {
+                    WalkState::Quit
+                } else {
+                    WalkState::Continue
+                }
+            })
+        });
+}
+
+/// Search the workspace in the background and collect all matching lines for the quickfix list.
+fn search_for_quickfix(
+    editor: &Editor,
+    pattern: &str,
+) -> anyhow::Result<impl Future<Output = anyhow::Result<Vec<QuickfixEntry>>>> {
+    let config = editor.config();
+    let matcher = RegexMatcherBuilder::new()
+        .case_smart(config.search.smart_case)
+        .multi_line(true)
+        .build(pattern)
+        .map_err(|err| anyhow!("Failed to compile regex: {err}"))?;
+    let file_picker_config = config.file_picker.clone();
+    let documents: OpenDocuments = editor
+        .documents()
+        .map(|doc| (doc.path().map(ToOwned::to_owned), doc.text().to_owned()))
+        .collect();
+    let root = helix_stdx::env::current_working_dir();
+    ensure!(root.exists(), "Current working directory does not exist");
+    let pattern = pattern.to_string();
+
+    Ok(async move {
+        let mut entries = tokio::task::spawn_blocking(move || {
+            let entries = parking_lot::Mutex::new(Vec::new());
+            search_files(
+                &root,
+                &matcher,
+                &file_picker_config,
+                &documents,
+                |path, first_line, content| {
+                    // Matches on adjacent lines can be reported together.
+                    let mut starts = Vec::new();
+                    let _ = matcher.find_iter(content.as_bytes(), |found| {
+                        starts.push(found.start());
+                        true
+                    });
+                    let mut line_start = 0;
+                    for (idx, line) in content.split_inclusive('\n').enumerate() {
+                        let line_range = line_start..line_start + line.len();
+                        line_start = line_range.end;
+                        let Some(start) = starts.iter().find(|start| line_range.contains(start))
+                        else {
+                            continue;
+                        };
+                        let source = line.trim_end_matches(['\r', '\n']);
+                        entries.lock().push(QuickfixEntry {
+                            path: path.to_path_buf(),
+                            line: first_line + idx,
+                            column: source
+                                .char_indices()
+                                .take_while(|(idx, _)| line_range.start + idx < *start)
+                                .count(),
+                            source: Some(source.to_string()),
+                            message: None,
+                        });
+                    }
+                    true
+                },
+            );
+            entries.into_inner()
+        })
+        .await?;
+        ensure!(!entries.is_empty(), "No matches for '{pattern}'");
+        entries.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+        Ok(entries)
+    })
+}
+
+fn quickfix_select(cx: &mut Context) {
+    let doc_id = doc!(cx.editor).id();
+    if !cx.editor.is_quickfix(doc_id) {
+        cx.editor.set_error("Not in the quickfix list");
+        return;
+    }
+    if let Err(err) = crate::quickfix::select(cx.editor) {
+        cx.editor.set_error(err.to_string());
+    }
+}
+
 fn global_search(cx: &mut Context) {
     #[derive(Debug)]
     struct FileResult<'a> {
@@ -2702,93 +2869,20 @@ fn global_search(cx: &mut Context) {
             }
         };
 
-        let dedup_symlinks = config.file_picker_config.deduplicate_links;
-        let absolute_root = search_root
-            .canonicalize()
-            .unwrap_or_else(|_| search_root.clone());
-
         let injector = injector.clone();
         async move {
-            let searcher = SearcherBuilder::new()
-                .binary_detection(BinaryDetection::quit(b'\x00'))
-                .multi_line(true)
-                .build();
-            WalkBuilder::new(search_root)
-                .hidden(config.file_picker_config.hidden)
-                .parents(config.file_picker_config.parents)
-                .ignore(config.file_picker_config.ignore)
-                .follow_links(config.file_picker_config.follow_symlinks)
-                .git_ignore(config.file_picker_config.git_ignore)
-                .git_global(config.file_picker_config.git_global)
-                .git_exclude(config.file_picker_config.git_exclude)
-                .max_depth(config.file_picker_config.max_depth)
-                .filter_entry(move |entry| {
-                    filter_picker_entry(entry, &absolute_root, dedup_symlinks)
-                })
-                .add_custom_ignore_filename(helix_loader::config_dir().join("ignore"))
-                .add_custom_ignore_filename(".helix/ignore")
-                .build_parallel()
-                .run(|| {
-                    let mut searcher = searcher.clone();
-                    let matcher = matcher.clone();
-                    let injector = injector.clone();
-                    let documents = &documents;
-                    Box::new(move |entry: Result<DirEntry, ignore::Error>| -> WalkState {
-                        let entry = match entry {
-                            Ok(entry) => entry,
-                            Err(_) => return WalkState::Continue,
-                        };
-
-                        if !entry.path().is_file() {
-                            return WalkState::Continue;
-                        }
-
-                        let mut stop = false;
-                        let sink = sinks::UTF8(|line_start, line_content| {
-                            let line_start = line_start as usize - 1;
-                            let line_end = line_start + line_content.lines().count() - 1;
-                            stop = injector
-                                .push(FileResult::new(entry.path(), line_start, line_end))
-                                .is_err();
-
-                            Ok(!stop)
-                        });
-                        let doc = documents.iter().find(|&(doc_path, _)| {
-                            doc_path
-                                .as_ref()
-                                .is_some_and(|doc_path| doc_path == entry.path())
-                        });
-
-                        let result = if let Some((_, doc)) = doc {
-                            // there is already a buffer for this file
-                            // search the buffer instead of the file because it's faster
-                            // and captures new edits without requiring a save
-                            if searcher.multi_line_with_matcher(&matcher) {
-                                // in this case a continuous buffer is required
-                                // convert the rope to a string
-                                let text = doc.to_string();
-                                searcher.search_slice(&matcher, text.as_bytes(), sink)
-                            } else {
-                                searcher.search_reader(
-                                    &matcher,
-                                    RopeReader::new(doc.slice(..)),
-                                    sink,
-                                )
-                            }
-                        } else {
-                            searcher.search_path(&matcher, entry.path(), sink)
-                        };
-
-                        if let Err(err) = result {
-                            log::error!("Global search error: {}, {}", entry.path().display(), err);
-                        }
-                        if stop {
-                            WalkState::Quit
-                        } else {
-                            WalkState::Continue
-                        }
-                    })
-                });
+            search_files(
+                &search_root,
+                &matcher,
+                &config.file_picker_config,
+                &documents,
+                |path, line_start, line_content| {
+                    let line_end = line_start + line_content.lines().count() - 1;
+                    injector
+                        .push(FileResult::new(path, line_start, line_end))
+                        .is_ok()
+                },
+            );
             Ok(())
         }
         .boxed()
@@ -3046,6 +3140,12 @@ enum YankAction {
 
 fn delete_selection_impl(cx: &mut Context, op: Operation, yank: YankAction) {
     let (view, doc) = current!(cx.editor);
+
+    if matches!(op, Operation::Change) && doc.quickfix_locations.is_some() {
+        let selection = doc.selection(view.id).clone();
+        let selection = quickfix::select_content(doc.text().slice(..), selection);
+        doc.set_selection(view.id, selection);
+    }
 
     let selection = doc.selection(view.id);
     let only_whole_lines = selection_is_linewise(selection, doc.text());

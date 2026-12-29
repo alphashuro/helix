@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use helix_core::{Rope, RopeSlice};
-use imara_diff::{IndentHeuristic, IndentLevel, InternedInput};
+use imara_diff::{Hunk, IndentHeuristic, IndentLevel, InternedInput};
 use parking_lot::RwLock;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::Notify;
@@ -80,20 +80,34 @@ impl DiffWorker {
     }
 
     fn perform_diff(&mut self, input: &InternedInput<RopeSlice>) {
-        self.diff_alloc.compute_with(
-            ALGORITHM,
-            &input.before,
-            &input.after,
-            input.interner.num_tokens(),
-        );
-        self.diff_alloc.postprocess_with(
-            &input.before,
-            &input.after,
-            IndentHeuristic::new(|token| {
-                IndentLevel::for_ascii_line(input.interner[token].bytes(), 4)
-            }),
-        );
+        compute_diff(&mut self.diff_alloc, input);
     }
+}
+
+fn compute_diff(diff: &mut imara_diff::Diff, input: &InternedInput<RopeSlice>) {
+    diff.compute_with(
+        ALGORITHM,
+        &input.before,
+        &input.after,
+        input.interner.num_tokens(),
+    );
+    diff.postprocess_with(
+        &input.before,
+        &input.after,
+        IndentHeuristic::new(|token| IndentLevel::for_ascii_line(input.interner[token].bytes(), 4)),
+    );
+}
+
+/// Diff two texts once, without keeping a worker around for updates like
+/// [`DiffHandle`](crate::DiffHandle). This can be slow so it should run in a blocking task.
+/// Returns no hunks if the texts are too large.
+pub fn diff_ropes(diff_base: Rope, doc: Rope) -> Vec<Hunk> {
+    let lines = InternedRopeLines::new(diff_base, doc);
+    let mut diff = imara_diff::Diff::default();
+    if let Some(input) = lines.interned_lines() {
+        compute_diff(&mut diff, input);
+    }
+    diff.hunks().collect()
 }
 
 struct EventAccumulator {

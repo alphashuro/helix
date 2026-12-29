@@ -20,6 +20,7 @@ mod test {
     mod commands;
     mod movement;
     mod picker;
+    mod quickfix;
     mod splits;
     mod tabs;
 }

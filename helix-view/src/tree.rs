@@ -86,25 +86,41 @@ fn push_child_areas(
     layout: Layout,
     area: Rect,
     children: &[ViewId],
+    nodes: &SlotMap<ViewId, Node>,
     stack: &mut Vec<(ViewId, Rect)>,
 ) {
     let len = children.len();
     match layout {
         Layout::Horizontal => {
-            let height = area.height / len as u16;
+            let equal_height = area.height / len as u16;
+            let limits: Vec<_> = children
+                .iter()
+                .map(|child| match &nodes[*child].content {
+                    Content::View(view) => view.max_height.filter(|max| *max < equal_height),
+                    Content::Container(_) => None,
+                })
+                .collect();
+            // The children without a limit share the remaining height. The last one of them also
+            // takes what is left because we can get uneven space from rounding.
+            let last_flexible = limits.iter().rposition(Option::is_none);
+            let (limits, last_flexible) = match last_flexible {
+                Some(last) => (limits, last),
+                // There is nothing else to fill the area.
+                None => (vec![None; len], len - 1),
+            };
+            let limited: u16 = limits.iter().flatten().sum();
+            let flexible = limits.iter().filter(|limit| limit.is_none()).count() as u16;
+            let height = (area.height - limited) / flexible;
+            let remainder = (area.height - limited) % flexible;
             let mut child_y = area.y;
 
-            for (i, child) in children.iter().enumerate() {
-                let mut child_area = Rect::new(area.x, child_y, area.width, height);
-                child_y += height;
-
-                // last child takes the remaining height because we can get uneven
-                // space from rounding
-                if i == len - 1 {
-                    child_area.height = area.y + area.height - child_area.y;
+            for (i, (child, limit)) in children.iter().zip(limits).enumerate() {
+                let mut child_height = limit.unwrap_or(height);
+                if i == last_flexible {
+                    child_height += remainder;
                 }
-
-                stack.push((*child, child_area));
+                stack.push((*child, Rect::new(area.x, child_y, area.width, child_height)));
+                child_y += child_height;
             }
         }
         Layout::Vertical => {
@@ -484,19 +500,19 @@ impl Tree {
         // b) node is container, calculate areas for each child and push them on the stack
 
         while let Some((key, area)) = self.stack.pop() {
-            let node = &mut nodes[key];
+            if let Content::Container(container) = &nodes[key].content {
+                push_child_areas(
+                    container.layout,
+                    area,
+                    &container.children,
+                    nodes,
+                    &mut self.stack,
+                );
+            }
 
-            match &mut node.content {
-                Content::View(view) => {
-                    // debug!!("setting view area {:?}", area);
-                    view.area = area;
-                } // TODO: call f()
-                Content::Container(container) => {
-                    // debug!!("setting container area {:?}", area);
-                    container.area = area;
-
-                    push_child_areas(container.layout, area, &container.children, &mut self.stack);
-                }
+            match &mut nodes[key].content {
+                Content::View(view) => view.area = area, // TODO: call f()
+                Content::Container(container) => container.area = area,
             }
         }
     }
@@ -521,7 +537,13 @@ impl Tree {
                     out.push((view.id, node_area, view.id == self.focus));
                 }
                 Content::Container(container) => {
-                    push_child_areas(container.layout, node_area, &container.children, &mut stack);
+                    push_child_areas(
+                        container.layout,
+                        node_area,
+                        &container.children,
+                        nodes,
+                        &mut stack,
+                    );
                 }
             }
         }
@@ -1081,6 +1103,42 @@ mod test {
                 .map(|(view, _)| view.area.width)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn max_height() {
+        let mut nodes = SlotMap::with_key();
+        let mut tree = Tree::new(Rect::new(0, 1, 80, 100), &mut nodes);
+        let new_view = |max_height| {
+            let mut view = View::new(DocumentId::default(), GutterConfig::default());
+            view.max_height = max_height;
+            view
+        };
+        // Position and height of all views
+        let areas = |tree: &Tree, nodes: &SlotMap<ViewId, Node>| -> Vec<_> {
+            tree.views(nodes)
+                .map(|(view, _)| (view.area.y, view.area.height))
+                .collect()
+        };
+
+        // nothing else could fill the area
+        let limited = tree.insert(new_view(Some(21)), &mut nodes);
+        assert_eq!(areas(&tree, &nodes), [(1, 100)]);
+
+        tree.split(new_view(None), Layout::Horizontal, &mut nodes);
+        assert_eq!(areas(&tree, &nodes), [(1, 21), (22, 79)]);
+        let last = tree.split(new_view(None), Layout::Horizontal, &mut nodes);
+        assert_eq!(areas(&tree, &nodes), [(1, 21), (22, 39), (61, 40)]);
+
+        // it's only a maximum
+        tree.resize(Rect::new(0, 1, 80, 30), &mut nodes);
+        assert_eq!(areas(&tree, &nodes), [(1, 10), (11, 10), (21, 10)]);
+
+        tree.resize(Rect::new(0, 1, 80, 100), &mut nodes);
+        tree.get_mut(&mut nodes, limited).max_height = None;
+        tree.get_mut(&mut nodes, last).max_height = Some(21);
+        tree.recalculate(&mut nodes);
+        assert_eq!(areas(&tree, &nodes), [(1, 39), (40, 40), (80, 21)]);
     }
 
     #[test]

@@ -46,7 +46,7 @@ use helix_core::{
 use crate::{
     editor::Config,
     events::{DocumentDidChange, SelectionDidChange},
-    expansion,
+    expansion, quickfix,
     view::ViewPosition,
     DocumentId, Editor, Theme, View, ViewId,
 };
@@ -213,6 +213,12 @@ pub struct Document {
     pub focused_at: std::time::Instant,
 
     pub readonly: bool,
+
+    /// Name to display while the document has no path.
+    pub unnamed_label: &'static str,
+
+    /// Restricts edits and cursor positions if this is the buffer of the quickfix list.
+    pub quickfix_locations: Option<quickfix::ProtectedLocations>,
 
     pub previous_diagnostic_ids: HashMap<LanguageServerId, String>,
 
@@ -764,6 +770,8 @@ impl Document {
             version_control_head: None,
             focused_at: std::time::Instant::now(),
             readonly: false,
+            unnamed_label: SCRATCH_BUFFER_NAME,
+            quickfix_locations: None,
             jump_labels: HashMap::new(),
             document_highlights: HashMap::new(),
             code_action_hints: HashSet::new(),
@@ -1395,8 +1403,12 @@ impl Document {
     /// Select text within the [`Document`].
     pub fn set_selection(&mut self, view_id: ViewId, selection: Selection) {
         // TODO: use a transaction?
-        self.selections
-            .insert(view_id, selection.ensure_invariants(self.text().slice(..)));
+        let mut selection = selection.ensure_invariants(self.text().slice(..));
+        if self.quickfix_locations.is_some() {
+            let previous = self.selections.get(&view_id);
+            selection = quickfix::clamp_selection(self.text().slice(..), selection, previous);
+        }
+        self.selections.insert(view_id, selection);
         helix_event::dispatch(SelectionDidChange {
             doc: self,
             view: view_id,
@@ -1669,14 +1681,40 @@ impl Document {
     }
     /// Apply a [`Transaction`] to the [`Document`] to change its text.
     pub fn apply(&mut self, transaction: &Transaction, view_id: ViewId) -> bool {
-        self.apply_inner(transaction, view_id, true)
+        self.apply_restricted(transaction, view_id, true)
+    }
+
+    /// Apply a [`Transaction`] without the changes that aren't allowed in the quickfix list.
+    fn apply_restricted(
+        &mut self,
+        transaction: &Transaction,
+        view_id: ViewId,
+        emit_lsp_notification: bool,
+    ) -> bool {
+        let restricted = self
+            .quickfix_locations
+            .as_mut()
+            .and_then(|locations| locations.restrict(&self.text, transaction));
+        let transaction = restricted.as_ref().unwrap_or(transaction);
+        let success = self.apply_inner(transaction, view_id, emit_lsp_notification);
+        self.clamp_quickfix_selections();
+        success
+    }
+
+    fn clamp_quickfix_selections(&mut self) {
+        if self.quickfix_locations.is_some() {
+            let text = self.text.slice(..);
+            for selection in self.selections.values_mut() {
+                *selection = quickfix::clamp_selection(text, selection.clone(), None);
+            }
+        }
     }
 
     /// Apply a [`Transaction`] to the [`Document`] to change its text
     /// without notifying the language servers. This is useful for temporary transactions
     /// that must not influence the server.
     pub fn apply_temporary(&mut self, transaction: &Transaction, view_id: ViewId) -> bool {
-        self.apply_inner(transaction, view_id, false)
+        self.apply_restricted(transaction, view_id, false)
     }
 
     fn undo_redo_impl(&mut self, view: &mut View, undo: bool) -> bool {
@@ -1697,6 +1735,7 @@ impl Document {
         if success {
             // reset changeset to fix len
             self.changes = ChangeSet::new(self.text().slice(..));
+            self.clamp_quickfix_selections();
             // Sync with changes with the jumplist selections.
             view.sync_changes(self);
         }
@@ -1784,6 +1823,7 @@ impl Document {
         if success {
             // reset changeset to fix len
             self.changes = ChangeSet::new(self.text().slice(..));
+            self.clamp_quickfix_selections();
             // Sync with changes with the jumplist selections.
             view.sync_changes(self);
         }
@@ -2132,7 +2172,7 @@ impl Document {
 
     pub fn display_name(&self) -> Cow<'_, str> {
         self.relative_path()
-            .map_or_else(|| SCRATCH_BUFFER_NAME.into(), |path| path.to_string_lossy())
+            .map_or_else(|| self.unnamed_label.into(), |path| path.to_string_lossy())
     }
 
     // transact(Fn) ?
