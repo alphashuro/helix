@@ -19,6 +19,7 @@ mod test {
     mod command_line;
     mod commands;
     mod movement;
+    mod picker;
     mod splits;
     mod tabs;
 }

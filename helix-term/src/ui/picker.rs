@@ -1,5 +1,6 @@
 mod handlers;
 mod query;
+mod tree;
 
 use crate::{
     alt,
@@ -33,7 +34,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         atomic::{self, AtomicUsize},
@@ -54,7 +55,11 @@ use helix_view::{
     Document, DocumentId, Editor,
 };
 
-use self::handlers::{DynamicQueryChange, DynamicQueryHandler, PreviewHighlightHandler};
+pub use self::tree::compare_file_names;
+use self::{
+    handlers::{DynamicQueryChange, DynamicQueryHandler, PreviewHighlightHandler},
+    tree::{FileTree, Node, RowKind},
+};
 
 pub const ID: &str = "picker";
 
@@ -132,6 +137,16 @@ impl Preview<'_, '_> {
             },
         }
     }
+}
+
+/// Requests a redraw when the matcher finishes in the background. It is called from nucleo's
+/// thread pool, but requesting a redraw needs the runtime in integration tests.
+fn redraw_notifier() -> Arc<dyn Fn() + Sync + Send> {
+    let runtime = tokio::runtime::Handle::current();
+    Arc::new(move || {
+        let _guard = runtime.enter();
+        helix_event::request_redraw();
+    })
 }
 
 fn inject_nucleo_item<T, D>(
@@ -259,6 +274,8 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
 
     /// Whether to show the preview panel (default true)
     show_preview: bool,
+    /// The preview is hidden unless the picker is wider than this.
+    min_width_for_preview: u16,
     /// Constraints for tabular formatting
     widths: Vec<Constraint>,
 
@@ -278,6 +295,8 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     /// An event handler for syntax highlighting the currently previewed file.
     preview_highlight_handler: Sender<Arc<Path>>,
     dynamic_query_handler: Option<Sender<DynamicQueryChange>>,
+    /// Shows the items as a tree of files instead of a table.
+    tree: Option<FileTree<T>>,
 }
 
 impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
@@ -288,12 +307,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         let columns: Arc<[_]> = columns.into_iter().collect();
         let matcher_columns = columns.iter().filter(|col| col.filter).count() as u32;
         assert!(matcher_columns > 0);
-        let matcher = Nucleo::new(
-            Config::DEFAULT,
-            Arc::new(helix_event::request_redraw),
-            None,
-            matcher_columns,
-        );
+        let matcher = Nucleo::new(Config::DEFAULT, redraw_notifier(), None, matcher_columns);
         let streamer = Injector {
             dst: matcher.injector(),
             columns,
@@ -323,12 +337,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             .filter(|col: &&Column<T, D>| col.filter)
             .count() as u32;
         assert!(matcher_columns > 0);
-        let matcher = Nucleo::new(
-            Config::DEFAULT,
-            Arc::new(helix_event::request_redraw),
-            None,
-            matcher_columns,
-        );
+        let matcher = Nucleo::new(Config::DEFAULT, redraw_notifier(), None, matcher_columns);
         let injector = matcher.injector();
         for item in options {
             inject_nucleo_item(&injector, &columns, item, &editor_data);
@@ -394,6 +403,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             query,
             truncate_start: true,
             show_preview: true,
+            min_width_for_preview: MIN_AREA_WIDTH_FOR_PREVIEW,
             callback_fn: Box::new(callback_fn),
             default_action: Action::Replace,
             completion_height: 0,
@@ -405,6 +415,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             deferred_callbacks: DeferredCallbacks::default(),
             preview_highlight_handler: PreviewHighlightHandler::<T, D>::default().spawn(),
             dynamic_query_handler: None,
+            tree: None,
         }
     }
 
@@ -451,6 +462,21 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         self
     }
 
+    /// Show the items as a tree of the files in `root`. The picker must have a single column which
+    /// shows the path relative to `root`, and items must be added in the order of a depth-first
+    /// walk.
+    pub fn with_tree(mut self, root: PathBuf, path_fn: fn(&T) -> &Path) -> Self {
+        debug_assert_eq!(self.columns.len(), 1);
+        self.tree = Some(FileTree::new(root, path_fn));
+        self
+    }
+
+    /// Show the preview if the picker is wider than `width`.
+    pub fn with_min_width_for_preview(mut self, width: u16) -> Self {
+        self.min_width_for_preview = width;
+        self
+    }
+
     pub fn with_history_register(mut self, history_register: Option<char>) -> Self {
         self.prompt.with_history_register(history_register);
         self
@@ -484,6 +510,13 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     /// Move the cursor by a number of lines, either down (`Forward`) or up (`Backward`)
     pub fn move_by(&mut self, amount: u32, direction: Direction) {
+        if let Some(tree) = &mut self.tree {
+            for _ in 0..amount {
+                tree.move_by_one(direction, false);
+            }
+            return;
+        }
+
         let len = self.matcher.snapshot().matched_item_count();
 
         if len == 0 {
@@ -503,21 +536,33 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     /// Move the cursor down by exactly one page. After the last page comes the first page.
     pub fn page_up(&mut self) {
+        if let Some(tree) = &mut self.tree {
+            return tree.move_page(Direction::Backward);
+        }
         self.move_by(self.completion_height as u32, Direction::Backward);
     }
 
     /// Move the cursor up by exactly one page. After the first page comes the last page.
     pub fn page_down(&mut self) {
+        if let Some(tree) = &mut self.tree {
+            return tree.move_page(Direction::Forward);
+        }
         self.move_by(self.completion_height as u32, Direction::Forward);
     }
 
     /// Move the cursor to the first entry
     pub fn to_start(&mut self) {
+        if let Some(tree) = &mut self.tree {
+            return tree.move_to_start();
+        }
         self.cursor = 0;
     }
 
     /// Move the cursor to the last entry
     pub fn to_end(&mut self) {
+        if let Some(tree) = &mut self.tree {
+            return tree.move_to_end();
+        }
         self.cursor = self
             .matcher
             .snapshot()
@@ -526,10 +571,42 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     }
 
     pub fn selection(&self) -> Option<&T> {
-        self.matcher
-            .snapshot()
-            .get_matched_item(self.cursor)
-            .map(|item| item.data)
+        let snapshot = self.matcher.snapshot();
+        if let Some(tree) = &self.tree {
+            return match tree.selected_node()? {
+                Node::File(idx) => snapshot.get_item(idx).map(|item| item.data),
+                Node::Dir(_) => None,
+            };
+        }
+        snapshot.get_matched_item(self.cursor).map(|item| item.data)
+    }
+
+    /// If a directory is selected in the tree, show only its content.
+    fn focus_directory(&mut self, editor: &Editor) -> bool {
+        let query = self.prompt.line().clone();
+        if !self
+            .tree
+            .as_mut()
+            .is_some_and(|tree| tree.focus_selected(query))
+        {
+            return false;
+        }
+        self.prompt.clear(editor);
+        self.handle_prompt_change(false);
+        true
+    }
+
+    /// Go back to the state before the last [`Self::focus_directory`].
+    fn unfocus_directory(&mut self, editor: &Editor) -> bool {
+        let Some((query, selected)) = self.tree.as_mut().and_then(FileTree::unfocus) else {
+            return false;
+        };
+        self.prompt.set_line(query, editor);
+        self.handle_prompt_change(false);
+        if let Some(tree) = &mut self.tree {
+            tree.select(selected);
+        }
+        true
     }
 
     fn primary_query(&self) -> Arc<str> {
@@ -567,6 +644,9 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
         // If the query has meaningfully changed, reset the cursor to the top of the results.
         self.cursor = 0;
+        if let Some(tree) = &mut self.tree {
+            tree.reset_selection();
+        }
         // Have nucleo reparse each changed column.
         for (i, column) in self
             .columns
@@ -613,8 +693,11 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         &'picker mut self,
         editor: &'editor Editor,
     ) -> Option<(Preview<'picker, 'editor>, Option<(usize, usize)>)> {
-        let current = self.selection()?;
-        let (path_or_id, range) = (self.file_fn.as_ref()?)(editor, current)?;
+        let directory = self.tree.as_ref().and_then(FileTree::selected_dir);
+        let (path_or_id, range) = match &directory {
+            Some(path) => (path.as_path().into(), None),
+            None => (self.file_fn.as_ref()?)(editor, self.selection()?)?,
+        };
 
         match path_or_id {
             PathOrId::Path(path) => {
@@ -771,6 +854,11 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         // -- Render the contents:
         // subtract area of prompt from top
         let inner = inner.clip_top(2);
+        if let Some(tree) = &mut self.tree {
+            tree.update(snapshot, status.changed, inner.height as usize);
+            self.render_tree(inner, surface, cx);
+            return;
+        }
         let rows = inner.height.saturating_sub(self.header_height()) as u32;
         let offset = self.cursor - (self.cursor % std::cmp::max(1, rows));
         let cursor = self.cursor.saturating_sub(offset);
@@ -904,6 +992,119 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             },
             self.truncate_start,
         );
+    }
+
+    fn render_tree(&self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let theme = &cx.editor.theme;
+        let text_style = theme.get("ui.text");
+        let directory_style = theme.get("ui.text.directory");
+        let selected_style = theme.get("ui.text.focus");
+        let muted_style = theme.get("comment");
+        let highlight_style = theme.get("special").add_modifier(Modifier::BOLD);
+
+        let snapshot = self.matcher.snapshot();
+        let mut matcher = MATCHER.lock();
+        matcher.config = Config::DEFAULT;
+        matcher.config.set_match_paths();
+        let mut indices = Vec::new();
+
+        // The last component of `path`, which is a prefix of the text of the item at `idx`.
+        // Highlights the graphemes which match the query.
+        let mut file_name = |path: &Path, idx: Option<u32>, style: Style| -> Vec<Span<'static>> {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            indices.clear();
+            if let Some(item) = idx.and_then(|idx| snapshot.get_item(idx)) {
+                snapshot.pattern().column_pattern(0).indices(
+                    item.matcher_columns[0].slice(..),
+                    &mut matcher,
+                    &mut indices,
+                );
+                indices.sort_unstable();
+            }
+            // As in the table, the indices returned by nucleo are grapheme indices.
+            let start = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map_or(0, |parent| {
+                    parent.to_string_lossy().graphemes(true).count() + 1
+                });
+            name.graphemes(true)
+                .enumerate()
+                .map(|(i, grapheme)| {
+                    let is_match = indices.binary_search(&((start + i) as u32)).is_ok();
+                    let style = if is_match {
+                        style.patch(highlight_style)
+                    } else {
+                        style
+                    };
+                    Span::styled(grapheme.to_string(), style)
+                })
+                .collect()
+        };
+
+        surface.set_style(area, text_style);
+        for (y, (row, is_selected)) in (area.top()..area.bottom()).zip(tree.visible_rows()) {
+            let mut spans = vec![
+                Span::raw(if is_selected { " > " } else { "   " }),
+                Span::styled(row.branches.as_str(), muted_style),
+            ];
+            match row.kind {
+                RowKind::Root => {
+                    let path = tree.focused_path();
+                    let path = helix_stdx::path::fold_home_dir(path.as_path());
+                    let path = path.to_string_lossy();
+                    // Keep the end of long paths, it is the name of the shown directory.
+                    let available = area.width.saturating_sub(3) as usize;
+                    let mut visible = path.as_ref();
+                    while !visible.is_empty() && Span::raw(visible).width() + 1 > available {
+                        let first = visible.graphemes(true).next().map_or(0, str::len);
+                        visible = &visible[first..];
+                    }
+                    let ellipsis = if visible.len() < path.len() {
+                        "…"
+                    } else {
+                        ""
+                    };
+                    spans.push(Span::styled(
+                        format!("{ellipsis}{visible}"),
+                        directory_style,
+                    ));
+                }
+                RowKind::Dir {
+                    id,
+                    closed,
+                    best_match,
+                } => {
+                    spans.extend(file_name(tree.dir_path(id), best_match, directory_style));
+                    if closed {
+                        spans.push(Span::styled(" …", muted_style));
+                    }
+                }
+                RowKind::File(idx) => {
+                    if let Some(item) = snapshot.get_item(idx) {
+                        spans.extend(file_name(
+                            tree.relative_path(item.data),
+                            Some(idx),
+                            text_style,
+                        ));
+                    }
+                }
+                RowKind::Unlisted(count) => {
+                    spans.push(Span::styled(format!("{count} unlisted"), muted_style));
+                }
+                RowKind::MoreMatches(count) => {
+                    let matches = if count == 1 { "match" } else { "matches" };
+                    spans.push(Span::styled(format!("{count} more {matches}"), muted_style));
+                }
+            }
+            surface.set_spans(area.x, y, &Spans::from(spans), area.width);
+            if is_selected {
+                surface.set_style(Rect::new(area.x, y, area.width, 1), selected_style);
+            }
+        }
     }
 
     fn render_preview(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
@@ -1069,7 +1270,7 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
 
         let has_preview = self.file_fn.is_some() || self.custom_preview_fn.is_some();
         let render_preview =
-            self.show_preview && has_preview && area.width > MIN_AREA_WIDTH_FOR_PREVIEW;
+            self.show_preview && has_preview && area.width > self.min_width_for_preview;
 
         let picker_width = if render_preview {
             area.width / 2
@@ -1129,6 +1330,19 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         };
 
         match key_event {
+            key!(Tab) | shift!(Tab) if self.tree.is_some() => {
+                let direction = if key_event == key!(Tab) {
+                    Direction::Forward
+                } else {
+                    Direction::Backward
+                };
+                if let Some(tree) = &mut self.tree {
+                    tree.move_by_one(direction, true);
+                }
+            }
+            key!(Enter) | alt!(Enter) | ctrl!('s') | ctrl!('v')
+                if self.focus_directory(ctx.editor) => {}
+            key!(Esc) if self.unfocus_directory(ctx.editor) => {}
             shift!(Tab) | key!(Up) | ctrl!('p') => {
                 self.move_by(1, Direction::Backward);
             }
@@ -1227,7 +1441,7 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         // prompt area
         let has_preview = self.file_fn.is_some() || self.custom_preview_fn.is_some();
         let render_preview =
-            self.show_preview && has_preview && area.width > MIN_AREA_WIDTH_FOR_PREVIEW;
+            self.show_preview && has_preview && area.width > self.min_width_for_preview;
 
         let picker_width = if render_preview {
             area.width / 2

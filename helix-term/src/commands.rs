@@ -3810,8 +3810,10 @@ fn tab_picker(cx: &mut Context) {
     })
     .with_custom_preview(|meta, area, surface, cx| {
         render_tab_preview(cx.editor, meta.index, area, surface);
-    });
-    cx.push_layer(Box::new(overlaid(picker)));
+    })
+    // The picker is narrower than others, still show the preview on most terminals.
+    .with_min_width_for_preview(48);
+    cx.push_layer(Box::new(overlaid(picker).with_relative_width(50)));
 }
 
 /// Draw the splits of the tab at `index`, scaled to fit inside `area`.

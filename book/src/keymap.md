@@ -488,6 +488,8 @@ See the documentation page on [pickers](./pickers.md) for more info.
 | `Ctrl-t`                     | Toggle preview                                             |
 | `Escape`, `Ctrl-c`           | Close picker                                               |
 
+In the [file picker](./pickers.md#file-picker), `Tab` and `Shift-Tab` skip directories, `Enter` on a directory shows only its content and `Escape` returns from there.
+
 ## Prompt
 
 Keys to use within prompt, Remapping currently not supported.

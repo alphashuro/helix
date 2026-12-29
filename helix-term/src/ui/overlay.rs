@@ -32,6 +32,16 @@ pub fn overlaid<T>(content: T) -> Overlay<T> {
     }
 }
 
+impl<T> Overlay<T> {
+    /// Shrink the component horizontally to a percentage of its width, keeping it centered.
+    pub fn with_relative_width(mut self, percent: u8) -> Self {
+        let calc_child_size = self.calc_child_size;
+        self.calc_child_size =
+            Box::new(move |rect| clip_rect_relative(calc_child_size(rect), percent, 100));
+        self
+    }
+}
+
 fn clip_rect_relative(rect: Rect, percent_horizontal: u8, percent_vertical: u8) -> Rect {
     fn mul_and_cast(size: u16, factor: u8) -> u16 {
         ((size as u32) * (factor as u32) / 100).try_into().unwrap()
@@ -81,5 +91,19 @@ impl<T: Component + 'static> Component for Overlay<T> {
 
     fn id(&self) -> Option<&'static str> {
         self.content.id()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_width() {
+        let area = Rect::new(0, 0, 120, 40);
+        let full = (overlaid(()).calc_child_size)(area);
+        let half = (overlaid(()).with_relative_width(50).calc_child_size)(area);
+        assert_eq!(full, Rect::new(0, 0, 120, 38));
+        assert_eq!(half, Rect::new(30, 0, 60, 38));
     }
 }

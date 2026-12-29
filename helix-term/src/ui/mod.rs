@@ -229,6 +229,7 @@ pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
 
     let now = Instant::now();
 
+    let show_tree = config.file_picker.tree;
     let dedup_symlinks = config.file_picker.deduplicate_links;
     let absolute_root = root.canonicalize().unwrap_or_else(|_| root.clone());
 
@@ -242,7 +243,13 @@ pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
         .git_ignore(config.file_picker.git_ignore)
         .git_global(config.file_picker.git_global)
         .git_exclude(config.file_picker.git_exclude)
-        .sort_by_file_name(|name1, name2| name1.cmp(name2))
+        .sort_by_file_name(move |name1, name2| {
+            if show_tree {
+                picker::compare_file_names(name1, name2)
+            } else {
+                name1.cmp(name2)
+            }
+        })
         .max_depth(config.file_picker.max_depth)
         .filter_entry(move |entry| filter_picker_entry(entry, &absolute_root, dedup_symlinks))
         .add_custom_ignore_filename(helix_loader::config_dir().join("ignore"))
@@ -277,7 +284,7 @@ pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
             Spans::from(spans).into()
         },
     )];
-    let picker = Picker::new(columns, 0, [], data, move |cx, path: &PathBuf, action| {
+    let mut picker = Picker::new(columns, 0, [], data, move |cx, path: &PathBuf, action| {
         if let Err(e) = cx.editor.open(path, action) {
             let err = if let Some(err) = e.source() {
                 format!("{}", err)
@@ -288,6 +295,9 @@ pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
         }
     })
     .with_preview(|_editor, path| Some((path.as_path().into(), None)));
+    if show_tree {
+        picker = picker.with_tree(root, |path| path.as_path());
+    }
     let injector = picker.injector();
     let timeout = std::time::Instant::now() + std::time::Duration::from_millis(30);
 
@@ -302,7 +312,12 @@ pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
         }
     }
     if hit_timeout {
+        let runtime = tokio::runtime::Handle::current();
         std::thread::spawn(move || {
+            // Dropping the injector requests a redraw, which needs the runtime in integration
+            // tests. Rebind it so that it is dropped before the guard.
+            let _guard = runtime.enter();
+            let injector = injector;
             for file in files {
                 if injector.push(file).is_err() {
                     break;

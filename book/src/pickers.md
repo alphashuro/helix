@@ -10,6 +10,17 @@ If a picker shows multiple columns, you may apply the filter to a specific colum
 
 You can insert the contents of a [register](./registers.md) using `Ctrl-r` followed by a register name. For example, one could insert the currently selected text using `Ctrl-r`-`.`, or the directory of the current file using `Ctrl-r`-`%` followed by `Ctrl-w` to remove the last path section. The global search picker will use the contents of the [search register](./registers.md#default-registers) if you press `Enter` without typing a filter. For example, pressing `*`-`Space-/`-`Enter` will start a global search for the currently selected text.
 
+### File picker
+
+`Space-f` shows the files in the workspace as a tree, similar to [broot](https://dystroy.org/broot):
+
+- Without a query, directories are opened level by level until the screen is full. `…` marks directories whose content is not shown, and "n unlisted" stands for the entries of a directory which did not fit.
+- With a query, the best matches are shown within their parent directories and the best one is selected. "n more matches" under a directory stands for the matches in it which did not fit. Refine the query or open the directory to see them.
+- `Up` and `Down` move through all entries, `Tab` and `Shift-Tab` only through files.
+- `Enter` on a directory shows only the content of that directory, and queries then only search within it. `Escape` goes back to the previous view.
+
+Set `tree = false` in the [`[editor.file-picker]`](./editor.md#editorfile-picker-section) section to show a flat list of paths instead.
+
 ### File explorer
 
 `Space-e` opens an interactive file explorer for browsing and opening files, rooted at the workspace; `Space-.` opens one rooted at the current buffer's directory. Unlike the file picker, the explorer does not ignore most files by default; its ignore behaviour is configured separately in the [`[editor.file-explorer]`](./editor.md#editorfile-explorer-section) section.
