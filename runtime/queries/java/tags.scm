@@ -25,3 +25,14 @@
 
 (enum_constant
   name: (identifier) @definition.constant)
+
+; Scopes shown in the breadcrumbs
+[
+  (class_declaration name: (_) @name)
+  (interface_declaration name: (_) @name)
+  (record_declaration name: (_) @name)
+  (enum_declaration name: (_) @name)
+  (method_declaration name: (_) @name)
+  (constructor_declaration name: (_) @name)
+  (compact_constructor_declaration name: (_) @name)
+] @scope

@@ -67,7 +67,8 @@ async fn test_quickfix_search_and_navigation() -> anyhow::Result<()> {
                     assert!(lines[2].ends_with(&format!("b.txt:1:3: x {NEEDLE} 3")));
                     assert_location(app, "[quickfix]", 1, 1);
                     assert_eq!(2, app.editor.tab_pages.active_views().count());
-                    assert_eq!(20, helix_view::view!(app.editor).inner_height());
+                    let (view, doc) = helix_view::current_ref!(app.editor);
+                    assert_eq!(20, view.inner_height(doc));
                 }),
             ),
             (

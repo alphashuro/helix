@@ -16,3 +16,18 @@
 
 (union_specifier
   name: (type_identifier) @definition.struct)
+
+; Scopes shown in the breadcrumbs
+(function_definition
+  declarator: [
+    (function_declarator declarator: (_) @name)
+    (pointer_declarator (function_declarator declarator: (_) @name))
+    (pointer_declarator
+      (pointer_declarator (function_declarator declarator: (_) @name)))
+  ]) @scope
+
+(struct_specifier name: (_) @name body: (_)) @scope
+
+(union_specifier name: (_) @name body: (_)) @scope
+
+(enum_specifier name: (_) @name body: (_)) @scope

@@ -27,3 +27,6 @@
 
 (macro_definition
   name: (identifier) @name) @definition.macro
+
+; Scopes shown in the breadcrumbs
+(impl_item "impl" @name type: (_) @name) @scope

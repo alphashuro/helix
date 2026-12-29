@@ -6,6 +6,7 @@ use crate::{
     key,
     keymap::{KeymapResult, Keymaps},
     ui::{
+        breadcrumbs,
         document::{render_document, LinePos, TextRenderer},
         statusline,
         text_decorations::{self, Decoration, DecorationManager, InlineDiagnostics},
@@ -250,6 +251,10 @@ impl EditorView {
             theme,
             decorations,
         );
+
+        if let Some(area) = view.breadcrumbs_area(doc) {
+            breadcrumbs::render(doc, view, theme, &loader, area, surface);
+        }
 
         // if we're not at the edge of the screen, draw a right border
         if viewport.right() != view.area.right() {
@@ -945,9 +950,9 @@ impl EditorView {
             {
                 let area = Rect::new(
                     inner_area.x + (col - view_offset.horizontal_offset) as u16,
-                    view.area.y,
+                    inner_area.y,
                     1,
-                    view.area.height,
+                    inner_area.height,
                 );
                 if is_primary {
                     surface.set_style(area, primary_style)
@@ -1298,7 +1303,7 @@ impl EditorView {
 
         let gutter_coords_and_view = |editor: &Editor, row, column| {
             editor.tab_pages.active_views().find_map(|(view, _focus)| {
-                view.gutter_coords_at_screen_coords(row, column)
+                view.gutter_coords_at_screen_coords(&editor.documents[&view.doc], row, column)
                     .map(|coords| (coords, view.id))
             })
         };

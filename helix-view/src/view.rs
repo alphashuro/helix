@@ -211,12 +211,27 @@ impl View {
         self.docs_access_history.push(id);
     }
 
-    pub fn inner_area(&self, doc: &Document) -> Rect {
-        self.area.clip_left(self.gutter_offset(doc)).clip_bottom(1) // -1 for statusline
+    /// The line above the text that shows the breadcrumbs. `None` if they are disabled, the
+    /// document isn't a file or the view is too small.
+    pub fn breadcrumbs_area(&self, doc: &Document) -> Option<Rect> {
+        const MIN_HEIGHT: u16 = 4;
+        let visible =
+            self.area.height >= MIN_HEIGHT && doc.path().is_some() && doc.config.load().breadcrumbs;
+        visible.then(|| self.area.with_height(1))
     }
 
-    pub fn inner_height(&self) -> usize {
-        self.area.clip_bottom(1).height.into() // -1 for statusline
+    /// The area of the text and gutters, without the breadcrumbs and statusline.
+    fn content_area(&self, doc: &Document) -> Rect {
+        let breadcrumbs = self.breadcrumbs_area(doc).map_or(0, |area| area.height);
+        self.area.clip_top(breadcrumbs).clip_bottom(1) // -1 for statusline
+    }
+
+    pub fn inner_area(&self, doc: &Document) -> Rect {
+        self.content_area(doc).clip_left(self.gutter_offset(doc))
+    }
+
+    pub fn inner_height(&self, doc: &Document) -> usize {
+        self.content_area(doc).height.into()
     }
 
     pub fn inner_width(&self, doc: &Document) -> u16 {
@@ -382,7 +397,7 @@ impl View {
         let doc_text = doc.text().slice(..);
         let line = doc_text.char_to_line(doc.view_offset(self.id).anchor.min(doc_text.len_chars()));
         // Saturating subs to make it inclusive zero indexing.
-        (line + self.inner_height())
+        (line + self.inner_height(doc))
             .min(doc_text.len_lines())
             .saturating_sub(1)
     }
@@ -634,9 +649,14 @@ impl View {
     /// Translates screen coordinates into coordinates on the gutter of the view.
     /// Returns a tuple of usize typed line and column numbers starting with 0.
     /// Returns None if coordinates are not on the gutter.
-    pub fn gutter_coords_at_screen_coords(&self, row: u16, column: u16) -> Option<Position> {
-        // 1 for status
-        if row < self.area.top() || row >= self.area.bottom() {
+    pub fn gutter_coords_at_screen_coords(
+        &self,
+        doc: &Document,
+        row: u16,
+        column: u16,
+    ) -> Option<Position> {
+        let area = self.content_area(doc);
+        if row < area.top() || row >= area.bottom() {
             return None;
         }
 
@@ -645,8 +665,8 @@ impl View {
         }
 
         Some(Position::new(
-            (row - self.area.top()) as usize,
-            (column - self.area.left()) as usize,
+            (row - area.top()) as usize,
+            (column - area.left()) as usize,
         ))
     }
 

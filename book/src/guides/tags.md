@@ -52,6 +52,18 @@ within that same match:
   name: (identifier) @name) @definition.class
 ```
 
+### `@scope`
+
+Marks a node that is shown in the breadcrumbs while the cursor is inside of it.
+Requires a `@name`. If there are multiple the text from the first to the last
+one is shown. Definitions which capture the entire node and a `@name` are already
+included, so this is only needed for definitions that don't, or for nodes that
+shouldn't be listed in the symbol pickers:
+
+```scm
+(impl_item "impl" @name type: (_) @name) @scope
+```
+
 ### `@reference.*`
 
 Marks a node as a call site or type reference. These are used by workspace

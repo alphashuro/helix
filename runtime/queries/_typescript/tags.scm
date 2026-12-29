@@ -21,3 +21,8 @@
 
 (new_expression
   constructor: (identifier) @name) @reference.class
+
+; Scopes shown in the breadcrumbs
+(enum_declaration name: (_) @name) @scope
+
+(internal_module name: (_) @name) @scope

@@ -50,7 +50,7 @@ below.
    | `indents.scm` | indentation | [indent.md](./indent.md) |
    | `textobjects.scm` | textobjects and navigation (`mif`, `]f`, …) | [textobject.md](./textobject.md) |
    | `locals.scm` | scope tracking so locals highlight distinctly | [locals.md](./locals.md) |
-   | `tags.scm` | document/workspace symbol pickers | [tags.md](./tags.md) |
+   | `tags.scm` | document/workspace symbol pickers, breadcrumbs | [tags.md](./tags.md) |
    | `rainbows.scm` | rainbow brackets | [rainbow_bracket_queries.md](./rainbow_bracket_queries.md) |
 
    A query file may reuse another language's with `; inherits: <lang>` on the

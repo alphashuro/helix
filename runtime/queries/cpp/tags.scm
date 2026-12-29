@@ -15,3 +15,12 @@
 
 (alias_declaration
   name: (type_identifier) @definition.type)
+
+; Scopes shown in the breadcrumbs
+(function_definition
+  declarator: (reference_declarator
+    (function_declarator declarator: (_) @name))) @scope
+
+(class_specifier name: (_) @name body: (_)) @scope
+
+(namespace_definition name: (_) @name) @scope
