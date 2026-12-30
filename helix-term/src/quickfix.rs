@@ -76,9 +76,10 @@ pub fn show(editor: &mut Editor, entries: Vec<QuickfixEntry>) -> Result<()> {
 }
 
 /// Run an operation that can change many locations, for example renaming a symbol. If it changes
-/// multiple lines and some of them aren't visible, all of them are shown in the quickfix list so
-/// that they can be reviewed and saved.
+/// multiple lines, not only in the current file, and some of them aren't visible, all of them are
+/// shown in the quickfix list so that they can be reviewed and saved.
 pub fn show_edits_of<T>(editor: &mut Editor, operation: impl FnOnce(&mut Editor) -> T) -> T {
+    let current = view!(editor).doc;
     editor.edited_positions = Some(unsaved_positions(editor));
     let result = operation(editor);
     let edited = editor.edited_positions.take().unwrap_or_default();
@@ -88,7 +89,7 @@ pub fn show_edits_of<T>(editor: &mut Editor, operation: impl FnOnce(&mut Editor)
         .get_status()
         .filter(|_| editor.is_err())
         .map(|(error, _)| error.clone());
-    if let Err(err) = show_edits(editor, edited) {
+    if let Err(err) = show_edits(editor, current, edited) {
         editor.set_error(format!("Changes are not in the quickfix list: {err}"));
     }
     if let Some(error) = error {
@@ -126,7 +127,11 @@ fn unsaved_document<'a>(
         .filter(|doc| quickfix.unsaved.contains(&doc.id()) && doc.is_modified())
 }
 
-fn show_edits(editor: &mut Editor, edited: BTreeMap<DocumentId, EditedPositions>) -> Result<()> {
+fn show_edits(
+    editor: &mut Editor,
+    current: DocumentId,
+    edited: BTreeMap<DocumentId, EditedPositions>,
+) -> Result<()> {
     // Don't interrupt typing, for example if accepting a completion adds an import.
     if editor.mode() == Mode::Insert {
         return Ok(());
@@ -134,6 +139,7 @@ fn show_edits(editor: &mut Editor, edited: BTreeMap<DocumentId, EditedPositions>
 
     let mut line_count = 0;
     let mut all_visible = true;
+    let mut other_files = false;
     let mut unsaved = Vec::new();
     let mut entries = Vec::new();
     for (doc_id, positions) in edited {
@@ -149,6 +155,7 @@ fn show_edits(editor: &mut Editor, edited: BTreeMap<DocumentId, EditedPositions>
 
         let new_lines: BTreeSet<_> = positions.new.iter().map(|&pos| line_of(pos)).collect();
         line_count += new_lines.len();
+        other_files |= doc_id != current && !new_lines.is_empty();
         all_visible &= positions.new.iter().all(|&pos| {
             editor.tab_pages.active_views().any(|(view, _)| {
                 view.doc == doc_id && view.screen_coords_at_pos(doc, text, pos).is_some()
@@ -174,7 +181,7 @@ fn show_edits(editor: &mut Editor, edited: BTreeMap<DocumentId, EditedPositions>
         }));
         unsaved.push(doc_id);
     }
-    if line_count < 2 || all_visible {
+    if line_count < 2 || all_visible || !other_files {
         return Ok(());
     }
 

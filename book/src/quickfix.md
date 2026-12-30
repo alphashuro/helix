@@ -37,7 +37,7 @@ Other items, such as diagnostics, show a message. Changes to these are only kept
 
 ### Reviewing changes
 
-Renaming a symbol, code actions and moving a file with `:move` can change lines in many files. If multiple lines change and at least one of them is not visible, all changed lines are shown in the quickfix list.
+Renaming a symbol, code actions and moving a file with `:move` can change lines in many files. If multiple lines change, some of them in other files than the current one, and at least one of the changed lines is not visible, all of them are shown in the quickfix list. Changes that only affect the current file don't open the list.
 
 Nothing is saved yet at this point. Use `:write` in the quickfix window to save all files in the list, including any other unsaved changes in them. If you remove all lines of a file from the list its changes are kept in the buffer, but it isn't saved. Writing the list doesn't format the files.
 

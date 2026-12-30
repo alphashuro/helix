@@ -2,6 +2,7 @@ use std::path::Path;
 
 use helix_lsp::{lsp, OffsetEncoding, Url};
 use helix_term::application::Application;
+use helix_view::editor::Action;
 
 use super::*;
 
@@ -236,6 +237,8 @@ async fn test_quickfix_workspace_edit() -> anyhow::Result<()> {
     for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
         std::fs::write(path(name), "foo 1\nfoo 2\nbar 3\n")?;
     }
+    let long = path("long.txt");
+    std::fs::write(&long, "foo\n".repeat(500))?;
     let (a, b, c, d) = (path("a.txt"), path("b.txt"), path("c.txt"), path("d.txt"));
     let mut app = helpers::AppBuilder::new().with_file(&a, None).build()?;
 
@@ -243,6 +246,12 @@ async fn test_quickfix_workspace_edit() -> anyhow::Result<()> {
     apply_edit(&mut app, &rename(&[(&a, &[0, 1])], 3, "foo"));
     apply_edit(&mut app, &rename(&[(&b, &[0])], 3, "foo"));
     assert!(app.editor.quickfix.is_none());
+
+    // Changes to the current file don't open it either, even if they aren't visible.
+    app.editor.open(&long, Action::Replace)?;
+    apply_edit(&mut app, &rename(&[(&long, &[0, 450, 499])], 3, "x"));
+    assert!(app.editor.quickfix.is_none());
+    app.editor.open(&a, Action::Replace)?;
 
     apply_edit(&mut app, &rename(&[(&a, &[0]), (&b, &[0, 1])], 3, "x"));
     assert_eq!("[quickfix]", location(&app).0);
